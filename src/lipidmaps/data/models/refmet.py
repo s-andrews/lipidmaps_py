@@ -83,6 +83,14 @@ class RefMet:
                 data=data,
                 timeout=timeout_seconds,
             )
+            if response.status_code == 401:
+                msg = (
+                    "RefMet API rejected the request (401): a LIPID MAPS download token is "
+                    "required or invalid. Set LIPIDMAPS_DOWNLOAD_TOKEN in your environment "
+                    "or in a git-ignored .env file."
+                )
+                logger.error(msg)
+                return {"error": msg}
             response.raise_for_status()
         except requests.RequestException as e:
             elapsed = perf_counter() - started_at

@@ -162,8 +162,8 @@ def render_biopan_explorer(dataset, tab_key_prefix="biopan"):
     groups = _dataset_groups(dataset)
     hero = st.container(border=True)
     hero.subheader("Reaction Explorer")
-    hero.caption("Compare sample groups, inspect ranked reaction/pathway tables, and view Cytoscape reaction graphs generated from the lipidmaps_py BioPAN exporter.")
-    hero.caption("Gene names in BioPAN outputs are resolved from UniProt when a reaction curation includes `rhea_id`; otherwise the exporter falls back to the reaction payload.")
+    hero.caption("Compare sample groups, inspect ranked reaction/pathway tables, and view Cytoscape reaction graphs.")
+    hero.caption("Gene names are resolved from Uniprot when a reaction curation includes `rhea_id`; otherwise the exporter falls back to the reaction payload.")
 
     if len(groups) < 2:
         hero.info("This view needs at least two sample groups in the processed dataset before it can render BioPAN comparisons.")
@@ -324,7 +324,7 @@ def render_biopan_explorer(dataset, tab_key_prefix="biopan"):
     if table_df.empty:
         st.info("No BioPAN rows passed the current threshold for this selection.")
     else:
-        st.dataframe(table_df, hide_index=True, use_container_width=True)
+        st.dataframe(table_df, hide_index=True, width="stretch")
         csv_bytes = table_df.to_csv(index=False).encode("utf-8")
         st.download_button(
             "Download BioPAN table CSV",

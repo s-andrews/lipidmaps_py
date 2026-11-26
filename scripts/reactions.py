@@ -235,7 +235,7 @@ start = (st.session_state.page - 1) * PAGE_SIZE
 end = start + PAGE_SIZE
 page_df = df.iloc[start:end]
 
-st.dataframe(page_df, use_container_width=True, hide_index=True)
+st.dataframe(page_df, width="stretch", hide_index=True)
 
 # ---- Row selection ----
 selected_id = st.selectbox(

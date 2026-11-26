@@ -18,7 +18,7 @@ import time
 
 import requests
 
-from .config import DEFAULT_HEADERS
+from .config import DEFAULT_HEADERS, get_download_token
 
 logger = logging.getLogger(__name__)
 
@@ -54,9 +54,14 @@ def request_with_retry(
     """Issue an HTTP request, retrying rate-limit / transient-error responses.
 
     ``headers`` are merged over the package defaults (so the User-Agent is always
-    sent). All other keyword arguments are forwarded to ``requests``.
+    sent). If ``LIPIDMAPS_DOWNLOAD_TOKEN`` is set it is sent as a Bearer token. All
+    other keyword arguments are forwarded to ``requests``.
     """
-    merged_headers = {**DEFAULT_HEADERS, **(headers or {})}
+    merged_headers = dict(DEFAULT_HEADERS)
+    token = get_download_token()
+    if token:
+        merged_headers["Authorization"] = f"Bearer {token}"
+    merged_headers.update(headers or {})
     caller = getattr(requests, method.lower())
     for attempt in range(max_retries + 1):
         response = caller(url, headers=merged_headers, **kwargs)

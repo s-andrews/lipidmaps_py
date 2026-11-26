@@ -1,5 +1,6 @@
 import logging
 import tempfile
+from html import escape
 
 import streamlit as st
 import os
@@ -19,6 +20,7 @@ if src_path not in sys.path:
 from lipidmaps.logging_utils import configure_logging  # type: ignore[reportMissingImports]
 from lipidmaps.data.biopan_pathway_exporter import BioPANPathwayExporter
 from lipidmaps.data.quantitation import QuantitationAnalyzer, NormalizationMethod
+from lipidmaps.data.utils.chain_parser import parse_lipid
 from scripts.biopan_ui import render_biopan_explorer
 
 
@@ -109,11 +111,38 @@ def _resolved_reaction_genes(exporter: BioPANPathwayExporter, reaction_obj) -> s
     return ", ".join(genes) if genes else "N/A"
 
 
+def _reaction_genes_html(
+    exporter: BioPANPathwayExporter,
+    reaction_obj,
+    max_genes: int = 2,
+) -> str:
+    genes = exporter._get_reaction_gene_symbols(reaction_obj)
+    if not genes:
+        return "N/A"
+
+    visible_genes = ", ".join(escape(gene) for gene in genes[:max_genes])
+    if len(genes) <= max_genes:
+        return visible_genes
+
+    all_genes = ", ".join(escape(gene, quote=True) for gene in genes)
+    return f'<span title="{all_genes}">{visible_genes}, ...</span>'
+
+
 def _reaction_gene_source(reaction_obj) -> str:
     rhea_ids = reaction_obj.list_rhea_ids() if hasattr(reaction_obj, "list_rhea_ids") else []
     if rhea_ids:
         return "UniProt via Rhea"
     return "LIPID MAPS payload"
+
+
+def _lipid_annotation_value(lipid, field_name: str):
+    """Return a direct lipid field or its RefMet annotation value."""
+
+    value = getattr(lipid, field_name, None)
+    if value is not None:
+        return value
+    return getattr(getattr(lipid, "annotation", None), field_name, None)
+
 
 def main():
     configure_logging()
@@ -126,7 +155,7 @@ def main():
 
     st.header("Quantitative Data Demo")
     if st.session_state.get("processed"):
-        st.info("BioPAN graph and ranked-table visuals are available in the `BioPAN` tab after processing a dataset.")
+        st.info("BioPAN graph and ranked-table visuals are available in the `Reactions` tab after processing a dataset.")
     
     # Display file being analyzed if processed
     if st.session_state.get("processed") and st.session_state.get("_last_file_used"):
@@ -338,7 +367,7 @@ def main():
             st.error(f"Failed to load All Reactions page: {e}")
             logger.exception("Failed to load All Reactions page")
         return
-    tab_labels = ["Preview", "Processed", "BioPAN", "Reactions", "Validation", "Parser"]
+    tab_labels = ["Preview", "Processed", "Reactions", "Validation", "Parser"]
     tabs = st.tabs(tab_labels)
 
     tab_index = {name.lower(): i for i, name in enumerate(tab_labels)}
@@ -436,6 +465,10 @@ def main():
             st.session_state["dataset"] = dataset
             st.session_state["processed"] = True
             st.session_state["reactions"] = []  # clear old reactions
+            st.session_state.pop("normalization_dataset_id", None)
+            st.session_state.pop("normalized_values_dataframe", None)
+            st.session_state.pop("normalized_values_method_key", None)
+            st.session_state["norm_method_select"] = NormalizationMethod.TOTAL_LIPID
             logger.info(
                 "Dataset processed: %s lipids, %s samples, refmet_failed=%s",
                 len(getattr(dataset, "lipids", []) or []),
@@ -533,10 +566,10 @@ def main():
                     "standardized_name": getattr(lipid, "standardized_name", None),
                     "lm_id": getattr(lipid, "lm_id", None),
                     "generic_lm_id": getattr(lipid, "generic_lm_id", None),
-                    "refmet": getattr(lipid, "refmet_id", None),
-                    "mass": getattr(lipid, "mass", None),
-                    "main_class": getattr(lipid, "main_class", None),
-                    "sub_class": getattr(lipid, "sub_class", None),
+                    "refmet": _lipid_annotation_value(lipid, "refmet_id"),
+                    "mass": _lipid_annotation_value(lipid, "mass"),
+                    "main_class": _lipid_annotation_value(lipid, "main_class"),
+                    "sub_class": _lipid_annotation_value(lipid, "sub_class"),
                 })
             df_proc = pd.DataFrame(lipid_rows)
 
@@ -600,7 +633,7 @@ def main():
                                 color="sample",
                                 color_discrete_sequence=px.colors.qualitative.Plotly,
                             )
-                            search_container.plotly_chart(fig, use_container_width=True, key="search_selected_lipid_chart")
+                            search_container.plotly_chart(fig, width="stretch", key="search_selected_lipid_chart")
 
                     # show suggested Query code for reproducing the search
                     try:
@@ -727,7 +760,7 @@ def main():
                         color_discrete_sequence=px.colors.qualitative.Plotly,
                     )
                     fig.update_layout(xaxis_title="Lipid", yaxis_title="Value", xaxis_tickangle=-45)
-                    st.plotly_chart(fig, use_container_width=True, key="sample_lipid_bar_chart")
+                    st.plotly_chart(fig, width="stretch", key="sample_lipid_bar_chart")
             else:
                 st.info("No samples available in dataset.")
 
@@ -741,7 +774,11 @@ def main():
 
                 class_rows = []
                 for mc in main_classes:
-                    class_lipids = [l for l in dataset.lipids if getattr(l, "main_class", None) == mc]
+                    class_lipids = [
+                        lipid
+                        for lipid in dataset.lipids
+                        if _lipid_annotation_value(lipid, "main_class") == mc
+                    ]
                     if not class_lipids:
                         continue
                     mean_val = dataset.mean_value_for_lipids(sample_sel, class_lipids, skip_missing=True)
@@ -758,9 +795,117 @@ def main():
                         color_discrete_sequence=px.colors.qualitative.Set2,
                     )
                     fig.update_layout(xaxis_title="Main class", yaxis_title="Mean value", xaxis_tickangle=-45)
-                    st.plotly_chart(fig, use_container_width=True, key="mean_value_per_main_class")
+                    st.plotly_chart(fig, width="stretch", key="mean_value_per_main_class")
                 else:
-                    st.info("No main class information available to compute means.")
+                    st.info(
+                        "No RefMet main-class annotations are available to compute means. "
+                        "Reprocess with RefMet enabled when the service is available."
+                    )
+
+            st.subheader("Headgroup quantitation")
+            headgroup_rows = []
+            unclassified_lipids = 0
+            for lipid in dataset.lipids:
+                try:
+                    structure = lipid.structure
+                    headgroup = getattr(structure, "headgroup", None)
+                except (AttributeError, TypeError, ValueError):
+                    headgroup = None
+
+                if not headgroup:
+                    try:
+                        headgroup = getattr(
+                            parse_lipid(getattr(lipid, "input_name", "")),
+                            "headgroup",
+                            None,
+                        )
+                    except (AttributeError, TypeError, ValueError):
+                        headgroup = None
+
+                if not headgroup:
+                    unclassified_lipids += 1
+                    continue
+
+                for sample_name, value in (getattr(lipid, "values", {}) or {}).items():
+                    headgroup_rows.append(
+                        {
+                            "headgroup": headgroup,
+                            "sample": sample_name,
+                            "value": value,
+                        }
+                    )
+
+            df_headgroup_values = pd.DataFrame(headgroup_rows)
+            if df_headgroup_values.empty:
+                st.info("No parsed headgroup information is available for this dataset.")
+            else:
+                df_headgroup_values["value"] = pd.to_numeric(
+                    df_headgroup_values["value"], errors="coerce"
+                )
+                df_headgroup_values = df_headgroup_values.dropna(subset=["value"])
+                headgroup_means = (
+                    df_headgroup_values.groupby("headgroup", as_index=False)
+                    .agg(
+                        mean_value=("value", "mean"),
+                        lipid_sample_measurements=("value", "count"),
+                    )
+                    .sort_values("mean_value", ascending=False)
+                )
+                st.dataframe(headgroup_means, hide_index=True)
+
+                if sample_opts:
+                    selected_headgroup_means = (
+                        df_headgroup_values[
+                            df_headgroup_values["sample"] == sample_sel
+                        ]
+                        .groupby("headgroup", as_index=False)["value"]
+                        .mean()
+                        .sort_values("value", ascending=False)
+                    )
+                    if not selected_headgroup_means.empty:
+                        fig = px.bar(
+                            selected_headgroup_means,
+                            x="headgroup",
+                            y="value",
+                            title=f"Mean value per headgroup for sample {sample_sel}",
+                            color="headgroup",
+                            color_discrete_sequence=px.colors.qualitative.Set2,
+                        )
+                        fig.update_layout(
+                            xaxis_title="Headgroup",
+                            yaxis_title="Mean value",
+                            xaxis_tickangle=-45,
+                        )
+                        st.plotly_chart(
+                            fig,
+                            width="stretch",
+                            key="mean_value_per_headgroup",
+                        )
+
+                headgroup_heatmap = df_headgroup_values.pivot_table(
+                    index="headgroup",
+                    columns="sample",
+                    values="value",
+                    aggfunc="mean",
+                )
+                if not headgroup_heatmap.empty:
+                    fig = px.imshow(
+                        headgroup_heatmap,
+                        aspect="auto",
+                        color_continuous_scale="Viridis",
+                        title="Mean headgroup value by sample",
+                        labels={"x": "Sample", "y": "Headgroup", "color": "Mean value"},
+                    )
+                    st.plotly_chart(
+                        fig,
+                        width="stretch",
+                        key="headgroup_sample_heatmap",
+                    )
+
+                if unclassified_lipids:
+                    st.caption(
+                        f"Excluded {unclassified_lipids} lipids without a parsed headgroup."
+                    )
 
             # Provide a stable selection UI (selectbox) for choosing a lipid to view sample values bar chart
             options = [f"{i}: {getattr(l, 'input_name', '')}" for i, l in enumerate(dataset.lipids)]
@@ -800,7 +945,7 @@ def main():
                             color_discrete_sequence=px.colors.sequential.Viridis,
                         )
                         fig.update_layout(xaxis_title="Sample", yaxis_title="Value")
-                        st.plotly_chart(fig, use_container_width=True, key="sample_lipid_bar_chart_2")
+                        st.plotly_chart(fig, width="stretch", key="sample_lipid_bar_chart_2")
                     else:
                         st.info("No quantitation values available for this lipid.")
             else:
@@ -810,8 +955,17 @@ def main():
             st.subheader("Normalization")
             try:
                 norm_methods = [m for m in NormalizationMethod]
+                dataset_id = str(getattr(dataset, "id", None) or id(dataset))
+                if st.session_state.get("normalization_dataset_id") != dataset_id:
+                    st.session_state["norm_method_select"] = NormalizationMethod.TOTAL_LIPID
 
-                sel_method = st.selectbox("Normalization method", options=norm_methods, format_func=lambda m: m.value, key="norm_method_select")
+                sel_method = st.selectbox(
+                    "Normalization method",
+                    options=norm_methods,
+                    index=norm_methods.index(NormalizationMethod.TOTAL_LIPID),
+                    format_func=lambda m: m.value,
+                    key="norm_method_select",
+                )
 
                 # Explanatory text for each normalization method
                 method_descriptions = {
@@ -875,7 +1029,11 @@ def main():
                 if sel_method == NormalizationMethod.TOTAL_LIPID:
                     scale_factor = st.number_input("Scale factor (e.g. 1e6 for ppm)", value=1e6, format="%.0f", key="norm_scale_factor")
 
-                if st.button("Apply normalization", key="apply_normalization"):
+                apply_normalization = st.button("Apply normalization", key="apply_normalization")
+                apply_default_normalization = (
+                    st.session_state.get("normalization_dataset_id") != dataset_id
+                )
+                if apply_default_normalization or apply_normalization:
                     try:
                         qa = QuantitationAnalyzer(dataset=dataset)
                         # build a reproducible method key encoding method + params
@@ -945,31 +1103,43 @@ def main():
                                     except Exception:
                                         pass
 
-                            st.subheader("Normalized values")
-                            st.write(f"Rows: {df_norm.shape[0]}, Columns: {df_norm.shape[1]}")
-                            st.dataframe(df_norm, hide_index=False)
-                            # offer CSV download
-                            try:
-                                csv_bytes = df_norm.to_csv(index=True).encode('utf-8')
-                                st.download_button("Download normalized CSV", data=csv_bytes, file_name="normalized.csv", mime="text/csv")
-                            except Exception:
-                                pass
-                            # heatmap of the normalized matrix (lipids x samples)
-                            try:
-                                numeric_norm = df_norm.select_dtypes(include="number")
-                                if not numeric_norm.empty:
-                                    heat = px.imshow(
-                                        numeric_norm,
-                                        aspect="auto",
-                                        color_continuous_scale="RdBu_r",
-                                        title="Normalized values heatmap",
-                                    )
-                                    heat.update_layout(xaxis_title="Sample", yaxis_title="Lipid")
-                                    st.plotly_chart(heat, use_container_width=True, key="normalized_heatmap")
-                            except Exception:
-                                pass
+                            st.session_state["normalization_dataset_id"] = dataset_id
+                            st.session_state["normalized_values_dataframe"] = df_norm
+                            st.session_state["normalized_values_method_key"] = method_key
                     except Exception as e:
                         st.error(f"Normalization failed: {e}")
+
+                df_norm = st.session_state.get("normalized_values_dataframe")
+                method_key = st.session_state.get("normalized_values_method_key")
+                if isinstance(df_norm, pd.DataFrame) and method_key:
+                    st.subheader(f"Normalized values ({method_key})")
+                    st.write(f"Rows: {df_norm.shape[0]}, Columns: {df_norm.shape[1]}")
+                    st.dataframe(df_norm, hide_index=False)
+                    st.download_button(
+                        "Download normalized CSV",
+                        data=df_norm.to_csv(index=True).encode("utf-8"),
+                        file_name="normalized.csv",
+                        mime="text/csv",
+                        key="download_normalized_csv",
+                    )
+                    numeric_norm = df_norm.select_dtypes(include="number")
+                    if not numeric_norm.empty:
+                        heat = px.imshow(
+                            numeric_norm,
+                            aspect="auto",
+                            color_continuous_scale="RdBu_r",
+                            title="Normalized lipid values by sample",
+                            labels={
+                                "x": "Sample",
+                                "y": "Lipid",
+                                "color": "Normalized value",
+                            },
+                        )
+                        st.plotly_chart(
+                            heat,
+                            width="stretch",
+                            key="normalized_lipid_sample_heatmap",
+                        )
             except Exception:
                 st.info("Normalization tools unavailable for this dataset.")
 
@@ -977,62 +1147,58 @@ def main():
 
             # ---- Pie Charts ----
 
+            main_class_col, lm_id_col, generic_lm_id_col, neither_lm_id_col = st.columns(4)
+
             # Main class
             if "main_class" in df_proc:
                 counts = df_proc["main_class"].value_counts()
                 if len(counts) > 0:
-                    st.subheader("Main Class Distribution")
-                    fig = px.pie(values=counts.values, names=counts.index)
-                    st.plotly_chart(fig, use_container_width=True, key="main_class_distribution")
+                    with main_class_col:
+                        st.subheader("Main Class Distribution")
+                        fig = px.pie(values=counts.values, names=counts.index)
+                        st.plotly_chart(fig, width="stretch", key="main_class_distribution")
 
             # LMID Found
             if "lm_id" in df_proc:
                 lm_counts = df_proc["lm_id"].notna().value_counts()
                 if len(lm_counts) > 0:
-                    st.subheader("LM ID Found Distribution")
-                    labels = ["LM ID Found" if x else "Not Found" for x in lm_counts.index]
-                    fig = px.pie(values=lm_counts.values,
-                                names=labels,
-                                color=labels,
-                                color_discrete_map={"LM ID Found": "#4caf50", "Not Found": "#ffb3b3"})
-                    st.plotly_chart(fig, use_container_width=True, key="lm_id_found_distribution")
+                    with lm_id_col:
+                        st.subheader("LM ID Found Distribution")
+                        labels = ["LM ID Found" if x else "Not Found" for x in lm_counts.index]
+                        fig = px.pie(values=lm_counts.values,
+                                    names=labels,
+                                    color=labels,
+                                    color_discrete_map={"LM ID Found": "#4caf50", "Not Found": "#ffb3b3"})
+                        st.plotly_chart(fig, width="stretch", key="lm_id_found_distribution")
             # Generic LMID
             if "generic_lm_id" in df_proc:
                 gen_counts = df_proc["generic_lm_id"].notna().value_counts()
                 if len(gen_counts) > 0:
-                    st.subheader("Generic LM ID Found Distribution")
-                    labels = ["Found" if x else "Not Found" for x in gen_counts.index]
-                    # Use green for found, red for not found
-                    color_map = {"Found": "#4caf50", "Not Found": "#ffb3b3"}
-                    fig = px.pie(values=gen_counts.values,
-                                names=labels,
-                                color=labels,
-                                color_discrete_map=color_map)
-                    st.plotly_chart(fig, use_container_width=True, key="generic_lm_id_found_distribution")
+                    with generic_lm_id_col:
+                        st.subheader("Generic LM ID Found Distribution")
+                        labels = ["Found" if x else "Not Found" for x in gen_counts.index]
+                        # Use green for found, red for not found
+                        color_map = {"Found": "#4caf50", "Not Found": "#ffb3b3"}
+                        fig = px.pie(values=gen_counts.values,
+                                    names=labels,
+                                    color=labels,
+                                    color_discrete_map=color_map)
+                        st.plotly_chart(fig, width="stretch", key="generic_lm_id_found_distribution")
 
             # Neither LMID nor Generic LMID
             if "lm_id" in df_proc and "generic_lm_id" in df_proc:
                 neither = (~df_proc["lm_id"].notna()) & (~df_proc["generic_lm_id"].notna())
                 neither_counts = neither.value_counts()
                 if len(neither_counts) > 0:
-                    st.subheader("Neither LM ID nor Generic LM ID Found")
-                    labels = ["Neither Found" if x else "At Least One Found" for x in neither_counts.index]
-                    color_map = {"Neither Found": "#ffb3b3", "At Least One Found": "#4caf50"}
-                    fig = px.pie(values=neither_counts.values,
-                                names=labels,
-                                color=labels,
-                                color_discrete_map=color_map)
-                    st.plotly_chart(fig, use_container_width=True, key="neither_lm_id_found_distribution")
-
-
-    with tabs[tab_index["biopan"]]:
-        dataset = st.session_state.get("dataset")
-        if dataset is None:
-            st.info("Process a dataset first to open the BioPAN reaction explorer.")
-        elif not getattr(dataset, "reactions", None):
-            st.info("This dataset has no fetched reactions yet, so the BioPAN view cannot build tables or graphs.")
-        else:
-            render_biopan_explorer(dataset, tab_key_prefix="biopan_tab")
+                    with neither_lm_id_col:
+                        st.subheader("Neither LM ID nor Generic LM ID Found")
+                        labels = ["Neither Found" if x else "At Least One Found" for x in neither_counts.index]
+                        color_map = {"Neither Found": "#ffb3b3", "At Least One Found": "#4caf50"}
+                        fig = px.pie(values=neither_counts.values,
+                                    names=labels,
+                                    color=labels,
+                                    color_discrete_map=color_map)
+                        st.plotly_chart(fig, width="stretch", key="neither_lm_id_found_distribution")
 
     # --------------------------------------------------------------
     # REACTIONS TAB
@@ -1048,7 +1214,8 @@ def main():
         elif not getattr(dataset, "reactions", None):
             st.info("No reactions fetched yet. Use Tools → Fetch reactions by LM ID.")
         else:
-            st.info("The BioPAN graph and ranked-table explorer now lives in the dedicated `BioPAN` tab. Raw LM reaction details remain here.")
+            render_biopan_explorer(dataset, tab_key_prefix="reactions_biopan")
+            st.divider()
             gene_exporter = _reaction_gene_exporter(dataset)
 
             st.markdown("### Raw LM reaction details")
@@ -1081,7 +1248,7 @@ def main():
                     if ec:
                         ec_links.append(f'<a href="https://www.brenda-enzymes.org/enzyme.php?ecno={ec}" target="_blank">{ec}</a>')
                 ec_str = ", ".join(ec_links) if ec_links else "N/A"
-                genes_str = _resolved_reaction_genes(gene_exporter, r)
+                genes_html = _reaction_genes_html(gene_exporter, r)
                 rhea_ids = ", ".join(r.list_rhea_ids()) if hasattr(r, "list_rhea_ids") and r.list_rhea_ids() else "N/A"
                 organisms = ", ".join(r.organisms) if r.organisms else "N/A"
                 evaluation = getattr(r, "evaluation", {}) or {}
@@ -1092,12 +1259,11 @@ def main():
                     "products": products_str,
                     "pathways": pathways_str,
                     "ec_number": ec_str,
-                    "genes": genes_str or "N/A",
+                    "genes": genes_html,
                     "gene_source": _reaction_gene_source(r),
                     "rhea_ids": rhea_ids,
                     "organisms": organisms,
                     "possible": evaluation.get("possible"),
-                    "possible_explanation": evaluation.get("pairs_info")
                 })
 
             rxn_df_full = pd.DataFrame(rxn_rows)
@@ -1212,16 +1378,10 @@ def main():
                         st.write("**Pathways:**", ", ".join([p for p in pathways_list if p]))
                         # Show rule evaluation result with detailed diagnostics
                         possible = getattr(r, "possible", None)
-                        explanation = getattr(r, "possible_explanation", None)
                         evaluation = getattr(r, "evaluation", None) or {}
                         if possible is not None:
                             color = "green" if possible else "red"
                             st.markdown(f"**Possible:** <span style='color:{color}; font-weight:bold'>{possible}</span>", unsafe_allow_html=True)
-
-                        # human-readable explanation (summary)
-                        if explanation:
-                            with st.expander("Explanation", expanded=False):
-                                st.write(explanation)
 
                         # structured evaluation details
                         if evaluation:
@@ -1397,7 +1557,7 @@ def main():
                                                 xaxis_title=f"{g2} mean flux",
                                                 yaxis_title=f"{g1} mean flux",
                                             )
-                                            st.plotly_chart(scatter, use_container_width=True, key="reaction_zscore_scatter")
+                                            st.plotly_chart(scatter, width="stretch", key="reaction_zscore_scatter")
                                     except Exception:
                                         pass
                             except Exception as e:
@@ -1419,7 +1579,7 @@ def main():
         parse_now = st.button("Parse", key="parser_parse")
         if parse_now:
             try:
-                from lipidmaps.data.utils.chain_parser import parse_lipid, ChainParser
+                from lipidmaps.data.utils.chain_parser import ChainParser
 
                 parsed = parse_lipid(parser_input)
                 # Prefer pydantic v2 model_dump, fall back to dict()

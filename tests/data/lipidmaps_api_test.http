@@ -24,8 +24,9 @@ content-type: application/json
 {
     "search_mode": "default",
     "search_type": "all",
-    "generic_reactions": true,
-    "lmsd_ids": ["LMSP03010000"]
+    "generic_reactions": false,
+    "taxonomy_group": "mammalia",
+    "lmsd_ids": ["LMFA03010031"]
 }
 
 ### Reaction lookup by LMSD IDs localhost

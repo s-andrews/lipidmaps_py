@@ -95,3 +95,17 @@ The package is structured to allow:
 - requests
 
 These will be installed automatically when you install the package.
+
+## LIPID MAPS download token
+
+RefMet (and other protected LIPID MAPS endpoints) require the download token
+from your LIPID MAPS profile. Provide it via the `LIPIDMAPS_DOWNLOAD_TOKEN`
+environment variable, or copy `.env.example` to `.env` and fill it in:
+
+```bash
+cp .env.example .env   # .env is git-ignored — never commit it
+```
+
+`.env` is read from the current working directory (override the location with
+`LIPIDMAPS_ENV_FILE`). Variables already set in the environment take precedence.
+The token is sent as `Authorization: Bearer <token>`.
