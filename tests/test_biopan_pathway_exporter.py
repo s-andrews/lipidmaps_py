@@ -249,7 +249,7 @@ def test_reaction_exporter_builds_pathway_assets(tmp_path):
     assert highlight["nodes"] == "#pa,#pc"
     assert highlight["edges"] == "#PCPA"
     assert table["pathways"][0]["data"]["pathway"] == "PC&#8594;PA"
-    assert table["pathways"][0]["data"]["class"] == "Phosphatidylcholine turnover (Glycerolipids and Glycerophospholipids)"
+    assert table["pathways"][0]["data"]["class"] == "Phosphatidylcholine turnover"
 
 
 def make_fa_dataset() -> LipidDataset:
@@ -393,7 +393,7 @@ def test_pathway_exporter_builds_multistep_chain_and_gene_aggregation(tmp_path):
 
     assert table["pathways"][0]["data"]["pathway"] == "DG(36:0)&#8594;PE(36:0)&#8594;PC(36:0)"
     assert table["pathways"][0]["data"]["gene"] == "CEPT1,PEMT,PEMT2"
-    assert table["pathways"][0]["data"]["class"] == "Biosynthesis of PC (Glycerolipids and Glycerophospholipids)"
+    assert table["pathways"][0]["data"]["class"] == "Biosynthesis of PC"
     assert table["pathways"][0]["data"]["score"] > 1.645
     assert highlight["edges"] == "#DG360PE360,#PE360PC360"
 

@@ -1249,12 +1249,19 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         labels: List[str] = []
         seen = set()
         for entry in pathways:
+            # Show only the readable pathway name. The `pathway_type` from the reactions
+            # API is a Pathway-Ontology list (e.g. ["Pathway", "http://identifiers.org/pw/..."])
+            # and is not meant for display; fall back to its non-URL terms only when the
+            # entry has no name.
             pathway_name = str(entry.get("pathway_name") or "").strip()
-            categories = [str(item).strip() for item in entry.get("pathway_type", []) if str(item).strip()]
-            if pathway_name and categories:
-                label = f"{pathway_name} ({'/'.join(categories)})"
+            if pathway_name:
+                label = pathway_name
             else:
-                label = pathway_name or "/".join(categories)
+                categories = [
+                    str(item).strip() for item in entry.get("pathway_type", [])
+                    if str(item).strip() and "://" not in str(item)
+                ]
+                label = "/".join(categories)
             if label and label not in seen:
                 labels.append(label)
                 seen.add(label)
