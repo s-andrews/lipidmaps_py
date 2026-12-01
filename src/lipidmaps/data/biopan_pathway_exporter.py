@@ -48,6 +48,12 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
     # backbone edge (Cer->SM, dhCer->dhSM) can be derived from them.
     SPHINGO_BACKBONE_CLASSES: ClassVar[frozenset] = frozenset({"Cer", "dhCer", "SM", "dhSM"})
+    # Reaction types legacy BioPAN pairs with greedy substrate consumption
+    # (get_reaction_fa_coa); used by --legacy-substrate-consumption.
+    LEGACY_CONSUMED_REACTION_TYPES: ClassVar[frozenset] = frozenset({
+        ReactionType.FA_RELEASE,
+        ReactionType.FACOA_ADDITION,
+    })
 
     dataset: Optional[Any] = Field(default=None)
     class_reactions: Optional[List[Any]] = Field(default=None)
@@ -603,12 +609,20 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         are dropped. Applies only to sum-composition reactions; full-structure
         reactions are left as many-to-many (legacy get_reaction_fa_coa_full does
         not consume).
+
+        Only FA-release and FACoA-addition reactions are consumed, because those
+        are the only ones legacy routes through get_reaction_fa_coa. Cardiolipin
+        (all-to-all), named-compound (is_molspecies), sphingoid-base
+        (get_reaction_sphingo) and same-structure/desaturation reactions keep
+        every pair, as in legacy.
         """
         from .utils.chain_parser import StructureLevel
 
         for result in result_set.results.values():
             pairs = result.pairs
             if not pairs:
+                continue
+            if result.class_reaction.reaction_type not in self.LEGACY_CONSUMED_REACTION_TYPES:
                 continue
             # Legacy consumes only at sum-composition level.
             if any(

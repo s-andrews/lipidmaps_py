@@ -140,7 +140,12 @@ def test_legacy_substrate_consumption_drops_orphan_reactant():
     from lipidmaps.data.utils.chain_parser import ChainParser
 
     parser = ChainParser()
-    cr = ClassReaction(reactant_class="LPC", product_class="PC")
+    cr = ClassReaction(
+        reactant_class="LPC",
+        product_class="PC",
+        compound_require=CompoundRequirement.FACOA,
+        acyl_add=True,
+    )
 
     def pair(reactant: str, product: str) -> SpeciesReactionPair:
         return SpeciesReactionPair(
@@ -172,6 +177,46 @@ def test_legacy_substrate_consumption_drops_orphan_reactant():
     exporter._apply_legacy_substrate_consumption(rs2)
     surviving2 = {(p.reactant.total_carbons, p.reactant.total_double_bonds) for p in result2.pairs}
     assert surviving2 == {(16, 0), (18, 0)}
+
+
+def test_legacy_substrate_consumption_skips_cardiolipin_and_same_structure():
+    """Legacy only consumes in get_reaction_fa_coa (FA release / FACoA addition).
+    PG -> CL stays all-to-all and same-structure reactions keep every pair; a
+    greedy pass there collapsed PG -> CL to a single PG (BioPAN_recon.csv run:
+    z 1.877 vs legacy -0.137)."""
+    from lipidmaps.data.models.species_reaction import (
+        PathwayReactionSet,
+        ReactionMatchResult,
+        SpeciesReactionPair,
+    )
+    from lipidmaps.data.utils.chain_parser import ChainParser
+
+    parser = ChainParser()
+    exporter = BioPANPathwayExporter(
+        dataset=LipidDataset(samples=[SampleMetadata(sample_name="s", group="g")], lipids=[]),
+        legacy_substrate_consumption=True,
+    )
+
+    cl = ClassReaction(reactant_class="PG", product_class="CL")
+    cl_pairs = [
+        SpeciesReactionPair(reactant=parser.parse(r), product=parser.parse(p), class_reaction=cl)
+        for r in ("PG 34:1", "PG 36:2")
+        for p in ("CL 70:3", "CL 72:4")
+    ]
+    same = ClassReaction(reactant_class="PC", product_class="PA")
+    same_pairs = [
+        SpeciesReactionPair(reactant=parser.parse("PC 34:1"), product=parser.parse("PA 34:1"), class_reaction=same),
+        SpeciesReactionPair(reactant=parser.parse("PC(34:1)"), product=parser.parse("PA 34:1"), class_reaction=same),
+    ]
+    cl_result = ReactionMatchResult(class_reaction=cl, pairs=list(cl_pairs))
+    same_result = ReactionMatchResult(class_reaction=same, pairs=list(same_pairs))
+    rs = PathwayReactionSet(results={"pg,cl": cl_result, "pc,pa": same_result})
+
+    exporter._apply_legacy_substrate_consumption(rs)
+
+    assert len(cl_result.pairs) == 4
+    assert {p.reactant.full_name for p in cl_result.pairs} == {p.reactant.full_name for p in cl_pairs}
+    assert len(same_result.pairs) == 2
 
 
 def test_missing_aggregate_makes_reaction_unscorable():
