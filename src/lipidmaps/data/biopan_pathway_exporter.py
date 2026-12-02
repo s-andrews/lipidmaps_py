@@ -534,9 +534,24 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # the richer pool inferable from the dataset's own acyl chains and limit
         # FA-release / FACoA-addition matching to that sparse subset. Common
         # defaults are used only when nothing can be sourced from the dataset.
-        measured_fa = [name for name in lipid_names if name.startswith("FA(") or name.startswith("FA ")]
-        measured_facoa = [name for name in lipid_names
-                          if name.startswith("CoA ") or name.startswith("FACoA") or name.startswith("FaCoA")]
+        # Detect measured FA / FaCoA from the user's input name as well as the
+        # display name: RefMet standardises them to common names ("FaCoA(18:1)"
+        # -> "Oleoyl-CoA", "FA(16:0)" -> "Palmitic acid") that neither match these
+        # prefixes nor parse to an acyl chain, which silently made a dataset with
+        # measured FA/FaCoA look like it had none (generated CoA pool, lyso
+        # self-inference) and over-matched FA-release / FaCoA-addition pairs.
+        def _measured(prefixes: Tuple[str, ...]) -> List[str]:
+            found: List[str] = []
+            for lipid in dataset.lipids:
+                for name in (lipid.input_name, self._get_lipid_display_name(lipid)):
+                    name = (name or "").strip()
+                    if name.startswith(prefixes):
+                        found.append(name)
+                        break
+            return found
+
+        measured_fa = _measured(("FA(", "FA "))
+        measured_facoa = _measured(("CoA ", "FACoA", "FaCoA"))
 
         # Mono-acyl (lyso) self-inference is gated on the dataset having no
         # measured FA/FaCoA species, mirroring legacy BioPAN (parse_data.r):
@@ -2295,15 +2310,19 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         """Merge freshly built payloads into the session's comparison bundle.
 
         If the on-disk bundle belongs to a different comparison, its payloads
-        are discarded so a bundle never mixes pairs/thresholds.
+        are discarded so a bundle never mixes pairs/thresholds/pairing modes.
         """
         output_dir = self._get_output_dir(output_path)
         bundle_path = output_dir / self.COMPARISON_BUNDLE_NAME
+        # `legacy` is part of the comparison identity: the payload keys do not
+        # encode it, and compute_pathway.php reads it back from this metadata to
+        # name the comparison_cache file it saves the bundle under.
         metadata = {
             "disease_group": disease_group,
             "control_group": control_group,
             "threshold": threshold,
             "paired": paired,
+            "legacy": bool(self.legacy_substrate_consumption),
         }
 
         # The frontend fires graph and table reads concurrently, so multiple
@@ -2461,6 +2480,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                         "control_group": control_group,
                         "threshold": threshold,
                         "paired": paired,
+                        "legacy": bool(self.legacy_substrate_consumption),
                     },
                     "payloads": comparison_payloads,
                 },
