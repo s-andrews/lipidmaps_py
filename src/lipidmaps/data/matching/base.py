@@ -139,16 +139,6 @@ class ReactionMatcher(ABC):
         bond_diff = larger.total_double_bonds - smaller.total_double_bonds
         return carbon_diff, bond_diff
     
-    def _chains_match(
-        self,
-        species1: LipidStructure,
-        species2: LipidStructure,
-    ) -> bool:
-        """Check if two species have the same total chain composition."""
-        return (species1.total_carbons == species2.total_carbons and
-                species1.total_double_bonds == species2.total_double_bonds)
-
-
 def create_matcher_context(
     lipid_names: List[str],
     fa_names: Optional[List[str]] = None,

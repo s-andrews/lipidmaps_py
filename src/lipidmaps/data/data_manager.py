@@ -1,7 +1,7 @@
 import logging
 import re
 import tempfile
-from typing import List, Dict, Any, Union, Optional
+from typing import List, Dict, Any, Union, Optional, Tuple
 from pathlib import Path
 import pandas as pd
 from pydantic import ConfigDict, Field, field_validator
@@ -171,6 +171,9 @@ class DataManager(LipidmapsBaseModel):
 
         # Extract quantified lipids
         quantified = self.extract_quantified_lipids(raw_df.rows, name_col, sample_names, column_info)
+        # Merge rows that are the same lipid written differently ("CE 20:4" vs
+        # "CE(20:4)"); otherwise only the first row is ever scored.
+        quantified, duplicate_lipids = self.merge_duplicate_lipids(quantified)
 
         # If refmet is enabled, annotate lipids with refmet results before creating the dataset, so that standardized names and lm_ids are available on the QuantifiedLipid objects within the dataset from the start
         # Default is true since it provides standardized names and can improve LMSD matching downstream, but can be disabled if users want to skip that step or handle annotation separately
@@ -179,7 +182,8 @@ class DataManager(LipidmapsBaseModel):
             refmet_success = self.annotate_lipids_with_refmet(quantified)
             refmet_failed = not refmet_success
 
-        dataset = LipidDataset(samples=samples_meta, lipids=quantified, column_info=column_info, refmet_failed=refmet_failed)
+        dataset = LipidDataset(samples=samples_meta, lipids=quantified, column_info=column_info, refmet_failed=refmet_failed,
+                               duplicate_lipids=duplicate_lipids)
         self.dataset = dataset
         logger.info(
             f"Created LipidDataset: {len(samples_meta)} samples, {len(quantified)} lipids"
@@ -345,6 +349,48 @@ class DataManager(LipidmapsBaseModel):
             )
 
         return samples
+
+    @staticmethod
+    def duplicate_key(name: str) -> str:
+        """Spelling-insensitive identity of an input lipid name: case, whitespace
+        and brackets are ignored, so "CE 20:4", "CE(20:4)" and "ce(20:4)" match."""
+        return re.sub(r"[\s()]", "", name or "").lower()
+
+    @classmethod
+    def merge_duplicate_lipids(
+        cls, quantified: List[QuantifiedLipid]
+    ) -> Tuple[List[QuantifiedLipid], Dict[str, List[str]]]:
+        """Merge rows that are the same lipid, summing their values per sample.
+
+        Mirrors legacy BioPAN (parse_data.r), which adds up duplicated lipids, but
+        also catches different spellings of the same name. The first row's input
+        name is kept. RefMet names are deliberately not used as the identity: it
+        maps distinct lipids to one name (dhCer(16:0) and Cer(16:0) both become
+        "Cer 18:1;O2/16:0").
+
+        Returns the merged list and {kept input name: [all original spellings]}
+        for the groups that had more than one row.
+        """
+        groups: Dict[str, List[QuantifiedLipid]] = {}
+        for lipid in quantified:
+            groups.setdefault(cls.duplicate_key(lipid.input_name), []).append(lipid)
+
+        merged: List[QuantifiedLipid] = []
+        duplicates: Dict[str, List[str]] = {}
+        for rows in groups.values():
+            first = rows[0]
+            if len(rows) > 1:
+                totals: Dict[str, float] = {}
+                for row in rows:
+                    for sample, value in row.values.items():
+                        if value is not None:
+                            totals[sample] = totals.get(sample, 0.0) + value
+                first.values = totals
+                duplicates[first.input_name] = [row.input_name for row in rows]
+            merged.append(first)
+        if duplicates:
+            logger.info(f"Merged {len(duplicates)} duplicated lipids: {duplicates}")
+        return merged, duplicates
 
     def extract_quantified_lipids(self, rows: List[Dict], name_col: str, sample_names: List[str], column_info: Optional[Dict[str, Any]] = None) -> List[QuantifiedLipid]:
         """Extract QuantifiedLipid objects from CSV rows."""
@@ -718,22 +764,6 @@ class DataManager(LipidmapsBaseModel):
             return
         self.validation_report.print_report()
 
-
-    def summarize_csv(self, dataset: LipidDataset) -> Dict[str, Any]:
-        """
-        Summarize a quantitative CSV file and return a JSON-style dict with key stats and structure.
-        Includes: number of samples, number of lipids, sample IDs, lipid names, and column info.
-        """
-        summary = {
-            "num_samples": len(dataset.list_sample_names()),
-            "num_lipids": len(dataset.list_lipid_names()),
-            "num_lm_ids": len(dataset.list_lipids_with_lmid()),
-            # "sample_names": dataset.list_sample_names() if hasattr(dataset, 'list_sample_names') else [s.sample_name for s in dataset.samples],
-            # "lipid_names": dataset.list_lipid_names() if hasattr(dataset, 'list_lipid_names') else [l.input_name for l in dataset.lipids],
-            "column_info": getattr(dataset, 'column_info', None),
-        }
-
-        return summary
 
     def get_biopan_exporter(self, dataset: Optional[LipidDataset] = None) -> BioPANExporter:
         return BioPANExporter(dataset=dataset or self.dataset)

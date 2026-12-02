@@ -19,12 +19,6 @@ class _ReactionEvaluationResult:
     )
     explanation: Optional[str] = None
 
-    def add_reason(self, reason: str) -> None:
-        self.reasons.append(reason)
-
-    def add_reasons(self, reasons: List[str]) -> None:
-        self.reasons.extend(reasons)
-
     def add_pair(self, reactant: str, product: str, pair_info: str) -> None:
         self.pairs_info.append(pair_info)
         self.possible_species["reactants"].append(reactant)

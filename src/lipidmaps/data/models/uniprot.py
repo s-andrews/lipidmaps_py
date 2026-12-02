@@ -46,18 +46,6 @@ class UniProtRheaClient(LipidmapsBaseModel):
         response.raise_for_status()
         return self._parse_tsv(response.text)
 
-    def fetch_gene_symbols(self, rhea_id: str) -> List[str]:
-        """Return deduplicated primary gene symbols for a Rhea identifier."""
-
-        ordered: List[str] = []
-        seen = set()
-        for record in self.fetch_gene_records(rhea_id):
-            gene = record.gene_primary.strip()
-            if gene and gene not in seen:
-                ordered.append(gene)
-                seen.add(gene)
-        return ordered
-
     @staticmethod
     def _parse_tsv(payload: str) -> List[UniProtGeneRecord]:
         """Parse UniProt TSV search results."""

@@ -41,10 +41,6 @@ class SampleConditions(RootModel[Dict[str, str]]):
             normalized[sample_text] = condition_text
         return normalized
 
-    def as_dict(self) -> Dict[str, str]:
-        return dict(self.root)
-
-
 class SampleMetadata(LipidmapsBaseModel):
     sample_name: str
     group: str  # e.g., "Control", "WT"
@@ -305,6 +301,9 @@ class LipidDataset(LipidmapsBaseModel):
     validation_report: Optional[ValidationReport] = Field(default=None)
     # Status flags for API calls
     refmet_failed: bool = Field(default=False, description="True if RefMet API call failed during processing")
+    # Rows whose input names are the same lipid written differently (e.g. "CE 20:4"
+    # and "CE(20:4)") are merged on load: kept input name -> every original spelling.
+    duplicate_lipids: Dict[str, List[str]] = Field(default_factory=dict)
     # Quantitation metadata for the entire dataset
     quantitation_unit: Optional[str] = None  # e.g., 'pmol', 'ng', 'area'
     quantitation_method: Optional[str] = None  # e.g., 'LC-MS', 'GC-MS'
@@ -410,10 +409,6 @@ class LipidDataset(LipidmapsBaseModel):
         existing = self.list_generic_lm_ids()
         return all(glid in existing for glid in generic_lm_ids)
     
-    def headgroups_exist(self, headgroups: List[str]) -> bool:
-        existing = self.list_headgroups()
-        return all(hg in existing for hg in headgroups)
-    
     def normalized_dataframe(self, method_key: str):
         """Return a pandas DataFrame of normalized values for `method_key`.
 
@@ -464,9 +459,6 @@ class LipidDataset(LipidmapsBaseModel):
             except Exception:
                 pass
         return df
-    
-    def list_reactions(self) -> Optional[List[str]]:
-        return [f"{r.reaction_name} {r.reaction_id}" for r in (self.reactions)]
     
     def list_lipids_with_lmid(self) -> List[str]:
         return [l.input_name for l in self.lipids if l.lm_id is not None]
@@ -734,51 +726,6 @@ class LipidDataset(LipidmapsBaseModel):
                 return lm_ids[0]
         return None
 
-    def _find_linkage_from_name(self, name: str) -> Optional[str]:
-        """
-        Detect linkage type from lipid name patterns.
-        Returns one of: 'ester', 'ether_alkyl', 'ether_vinyl', 'amide', or None.
-        """
-        if not name:
-            return None
-        n = name.strip()
-        # plasmalogen marker (P-)
-        if " P-" in n or n.startswith("P-"):
-            return "ether_vinyl"
-        # alkyl ether marker (O-)
-        if " O-" in n or n.startswith("O-"):
-            return "ether_alkyl"
-        # sphingolipids often have 'Cer' or 'SM' in name
-        if n.startswith("Cer") or n.startswith("SM") or n.lower().startswith("dhcer"):
-            return "amide"
-        # default: assume ester for glycerophospholipids
-        return "ester"
-
-    def _get_headgroup_from_compound(self, comp: CompoundComponent) -> Optional[str]:
-        if not comp:
-            return None
-        # Prefer explicit field
-        if getattr(comp, "compound_headgroup", None):
-            return comp.compound_headgroup
-        # Fall back to generic id or name parsing
-        if getattr(comp, "compound_generic_lm_id", None):
-            return comp.compound_generic_lm_id
-        if getattr(comp, "compound_name", None):
-            return self._find_headgroup_from_name(comp.compound_name)
-        return None
-
-    def _get_linkage_from_compound(self, comp: CompoundComponent) -> Optional[str]:
-        # Prefer explicit abbrev markers
-        if not comp:
-            return None
-        if getattr(comp, "compound_abbrev", None):
-            return self._find_linkage_from_name(comp.compound_abbrev)
-        if getattr(comp, "compound_headgroup", None):
-            return self._find_linkage_from_name(comp.compound_headgroup)
-        if getattr(comp, "compound_name", None):
-            return self._find_linkage_from_name(comp.compound_name)
-        return None
-    
     def fill_generic_lm_ids_from_headgroups(self) -> int:
         """
         Fill missing lm_id fields on QuantifiedLipid objects using headgroup mapping from headgroups.py.
@@ -1011,22 +958,6 @@ class LipidDataset(LipidmapsBaseModel):
             lm_ids = [c.compound_lm_id for c in getattr(reaction, 'products', []) if hasattr(c, 'compound_lm_id')]
         return [l for l in self.lipids if l.lm_id in lm_ids]
 
-    def possible_reactions(self, reactions: Optional[List[Any]] = None) -> List[Any]:
-        """Return reactions from `reactions` that are plausible for this dataset."""
-        try:
-            if reactions is None:
-                reactions = getattr(self, 'reactions', []) or []
-
-            return [
-                reaction
-                for reaction in reactions
-                if getattr(reaction, 'evaluation', None)
-                and reaction.evaluation.get('possible') is True
-            ]
-        except Exception:
-            logger.exception("Failed to compute plausible reactions for dataset.")
-            return []
-
     def impute_missing_values(self, strategy: str = "mean", fill_value: Optional[float] = None) -> Dict[str, Dict[str, float]]:
         """
         Impute missing values across all lipids in the dataset.
@@ -1046,15 +977,6 @@ class Quantitation(LipidmapsBaseModel):
     unit: Optional[str] = None  # e.g., 'pmol', 'ng'
     notes: Optional[str] = None
     # Add more fields as needed
-
-    @classmethod
-    def from_lipid(cls, lipid: "QuantifiedLipid", samples: Optional[List[str]] = None, method: Optional[str] = None, unit: Optional[str] = None, notes: Optional[str] = None) -> "Quantitation":
-        """
-        Create a Quantitation snapshot from a QuantifiedLipid.
-        If samples is provided, only include those sample names.
-        """
-        sample_values = {sid: val for sid, val in lipid.values.items() if (samples is None or sid in samples)}
-        return cls(lipid=lipid.input_name, sample_values=sample_values, method=method, unit=unit, notes=notes)
 
     def get_value_for_sample(self, sample_name: str) -> Optional[float]:
         # If lipid was stored as object elsewhere, prefer snapshot; allow object resolution if needed

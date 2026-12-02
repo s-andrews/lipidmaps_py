@@ -853,25 +853,6 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     def _mode_rank_value(score: float, mode: str) -> float:
         return score
 
-    @staticmethod
-    def _log_ratio(product_value: Optional[float], reactant_value: Optional[float]) -> Optional[float]:
-        if product_value is None or reactant_value is None:
-            return None
-        numerator = max(product_value, 0.0) + 1e-9
-        denominator = max(reactant_value, 0.0) + 1e-9
-        return math.log2(numerator / denominator)
-
-    @staticmethod
-    def _clean_series(values: Sequence[Optional[float]]) -> List[float]:
-        cleaned: List[float] = []
-        for value in values:
-            if value is None:
-                continue
-            if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
-                continue
-            cleaned.append(float(value))
-        return cleaned
-
     def _sum_lipid_values(
         self,
         lipid_names: Sequence[str],

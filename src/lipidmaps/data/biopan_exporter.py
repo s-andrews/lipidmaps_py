@@ -152,7 +152,12 @@ class BioPANExporter(LipidmapsBaseModel):
         resolved_dataset = self._get_dataset(dataset)
         column_info = getattr(resolved_dataset, "column_info", None) or {}
 
-        duplicates = [
+        # Duplicates merged on load (same lipid, any spelling) are recorded on the
+        # dataset; list each group's spellings, e.g. "CE 20:4 / CE(20:4)". Rows
+        # still repeated verbatim (a dataset not built by process_csv) are added.
+        merged = getattr(resolved_dataset, "duplicate_lipids", None) or {}
+        duplicates = [" / ".join(dict.fromkeys(names)) for names in merged.values()]
+        duplicates += [
             lipid_name
             for lipid_name, count in Counter(
                 lipid.input_name for lipid in resolved_dataset.lipids if lipid.input_name
