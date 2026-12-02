@@ -43,6 +43,11 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # dataset), so it is cached under the session config dir and reused across
     # interest/control changes instead of being recomputed each time.
     MATCH_SET_CACHE_NAME: ClassVar[str] = "reaction_match_set.json"
+    # Bumped whenever the species pairing rules change, so a match set cached by
+    # an earlier version is rebuilt instead of silently reused.
+    # 2: measured FA/FaCoA detected from input names; FA-release pool limited to
+    #    processed FA; FA-release pairs consumed greedily in dataset order.
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 2
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -58,12 +63,13 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     dataset: Optional[Any] = Field(default=None)
     class_reactions: Optional[List[Any]] = Field(default=None)
     # When True, reproduce the legacy BioPAN greedy substrate-consumption
-    # (get_reaction_fa_coa in lib_parse_data.r): for each sum-composition class
-    # reaction each product is assigned to a single reactant (reactants ordered
-    # by ascending carbons then double bonds) and reactants left with no products
-    # are dropped. Off by default, which keeps the deterministic, order-independent
-    # many-to-many pairing (every connected substrate counts once). The toggle
-    # exists only to reproduce z-scores from the legacy tool.
+    # (get_reaction_fa_coa in lib_parse_data.r) for both FA-release and
+    # FaCoA-addition reactions: for each sum-composition class reaction each
+    # product is assigned to a single reactant (reactants ordered by ascending
+    # carbons then double bonds) and reactants left with no products are dropped.
+    # Off by default: FaCoA-addition reactions then keep every connected pair
+    # (which already gives legacy's z-scores), while FA-release reactions are
+    # always consumed greedily in dataset order, as legacy does.
     legacy_substrate_consumption: bool = Field(default=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -534,7 +540,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # the richer pool inferable from the dataset's own acyl chains and limit
         # FA-release / FACoA-addition matching to that sparse subset. Common
         # defaults are used only when nothing can be sourced from the dataset.
-        # Detect measured FA / FaCoA from the user's input name as well as the
+        # Detect measured FA / FaCoA from LMSD's sum-composition abbreviation
+        # first ("FA 16:0", "CoA 18:1"), then the user's input name, then the
         # display name: RefMet standardises them to common names ("FaCoA(18:1)"
         # -> "Oleoyl-CoA", "FA(16:0)" -> "Palmitic acid") that neither match these
         # prefixes nor parse to an acyl chain, which silently made a dataset with
@@ -543,7 +550,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         def _measured(prefixes: Tuple[str, ...]) -> List[str]:
             found: List[str] = []
             for lipid in dataset.lipids:
-                for name in (lipid.input_name, self._get_lipid_display_name(lipid)):
+                for name in (getattr(lipid, "abbrev", None), lipid.input_name, self._get_lipid_display_name(lipid)):
                     name = (name or "").strip()
                     if name.startswith(prefixes):
                         found.append(name)
@@ -562,11 +569,18 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # over-match release pairs and inflate the subclass z-score.
         infer_mono_acyl = not (measured_fa or measured_facoa)
 
-        fa_names = self._ordered_union(
-            extract_fa_from_reactions(dataset.reactions) if dataset.reactions else [],
-            measured_fa,
-            infer_fa_from_lipids(lipid_names, include_mono_acyl=infer_mono_acyl),
-        ) or get_common_fa_names()
+        if measured_fa:
+            # FA species are measured: like legacy BioPAN (fa_acyl from
+            # fa_processed_gr in parse_data.r), only *processed* measured FA may be
+            # released, i.e. those linked to another measured FA by an
+            # elongation/desaturation step. Nothing is added from reactions or
+            # inferred chains, and an empty result means no FA-release pairs.
+            fa_names = self._processed_fa_names(measured_fa)
+        else:
+            fa_names = self._ordered_union(
+                extract_fa_from_reactions(dataset.reactions) if dataset.reactions else [],
+                infer_fa_from_lipids(lipid_names, include_mono_acyl=infer_mono_acyl),
+            ) or get_common_fa_names()
 
         if measured_facoa:
             # CoA species are explicitly present in the dataset: use exactly
@@ -582,6 +596,20 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             ) or get_common_facoa_names()
 
         return lipid_names, fa_names, facoa_names
+
+    @staticmethod
+    def _processed_fa_names(measured_fa: Sequence[str]) -> List[str]:
+        """Measured FA taking part in at least one FA->FA reaction with another
+        measured FA (legacy get_processed_groups over the FA reaction list)."""
+        chain_of = lambda name: (re.search(r"(\d+:\d+)", name or "") or [None, None])[1]
+        measured_chains = {chain_of(name) for name in measured_fa} - {None}
+        processed = set()
+        for reaction in get_fa_reactions():
+            reactant = chain_of(str(reaction["reactant"]))
+            product = chain_of(str(reaction["product"]))
+            if reactant in measured_chains and product in measured_chains:
+                processed.update((reactant, product))
+        return [name for name in measured_fa if chain_of(name) in processed]
 
     @staticmethod
     def _ordered_union(*groups: Sequence[str]) -> List[str]:
@@ -612,9 +640,54 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         result_set.dataset_lipid_count = len(resolved_dataset.lipids)
         if self.legacy_substrate_consumption:
             self._apply_legacy_substrate_consumption(result_set)
+        else:
+            # FA-release reactions follow legacy BioPAN by default: without the
+            # greedy one-product-per-reactant claim every reactant able to release
+            # a measured FA counts, which inflates the reactant sum and moved the
+            # subclass z-scores away from legacy (e.g. PA->LPA 0.707 vs -1.520).
+            self._apply_legacy_substrate_consumption(
+                result_set,
+                reaction_types=frozenset({ReactionType.FA_RELEASE}),
+                order_key=self._dataset_order_key(resolved_dataset),
+            )
         return result_set, reaction_lookup
 
-    def _apply_legacy_substrate_consumption(self, result_set: PathwayReactionSet) -> None:
+    @staticmethod
+    def _species_key(name: Optional[str]) -> str:
+        return re.sub(r"[\s()]", "", name or "").upper()
+
+    def _dataset_order_key(self, dataset: LipidDataset):
+        """Sort key placing species in the order they appear in the input file.
+
+        Legacy BioPAN walks reactants in input-row order when it consumes
+        products (get_reaction_fa_coa). Species not found in the dataset sort
+        last, by size.
+        """
+        position: Dict[str, int] = {}
+        for index, lipid in enumerate(dataset.lipids):
+            for name in (lipid.input_name, getattr(lipid, "standardized_name", None)):
+                key = self._species_key(name)
+                if key:
+                    position.setdefault(key, index)
+        unknown = len(position) + 1
+
+        def key(struct: Any) -> Tuple[int, int, int]:
+            index = unknown
+            for name in (getattr(struct, "input_name", None), getattr(struct, "full_name", None)):
+                found = position.get(self._species_key(name))
+                if found is not None:
+                    index = found
+                    break
+            return (index, struct.total_carbons, struct.total_double_bonds)
+
+        return key
+
+    def _apply_legacy_substrate_consumption(
+        self,
+        result_set: PathwayReactionSet,
+        reaction_types: Optional[frozenset] = None,
+        order_key: Optional[Any] = None,
+    ) -> None:
         """Greedy one-pass substrate consumption matching legacy BioPAN.
 
         Mirrors get_reaction_fa_coa (lib_parse_data.r): per class reaction, walk
@@ -630,14 +703,22 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         (all-to-all), named-compound (is_molspecies), sphingoid-base
         (get_reaction_sphingo) and same-structure/desaturation reactions keep
         every pair, as in legacy.
+
+        `reaction_types` limits consumption to those reaction types (default:
+        FA-release and FaCoA-addition) and `order_key` sets the reactant order
+        (default: ascending carbons, then double bonds).
         """
         from .utils.chain_parser import StructureLevel
+
+        consumed_types = reaction_types if reaction_types is not None else self.LEGACY_CONSUMED_REACTION_TYPES
+        if order_key is None:
+            order_key = lambda s: (s.total_carbons, s.total_double_bonds)
 
         for result in result_set.results.values():
             pairs = result.pairs
             if not pairs:
                 continue
-            if result.class_reaction.reaction_type not in self.LEGACY_CONSUMED_REACTION_TYPES:
+            if result.class_reaction.reaction_type not in consumed_types:
                 continue
             # Legacy consumes only at sum-composition level.
             if any(
@@ -654,10 +735,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                 by_reactant.setdefault(key, []).append(pair)
                 reactant_struct.setdefault(key, pair.reactant)
 
-            ordered = sorted(
-                reactant_struct.values(),
-                key=lambda s: (s.total_carbons, s.total_double_bonds),
-            )
+            ordered = sorted(reactant_struct.values(), key=order_key)
             available = {pair.product.full_name for pair in pairs}
             kept: List[Any] = []
             for struct in ordered:
@@ -693,6 +771,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         if cache_path.exists():
             try:
                 data = json.loads(cache_path.read_text(encoding="utf-8"))
+                if data.get("pairing_version") != self.MATCH_SET_PAIRING_VERSION:
+                    raise ValueError("reaction match set cache built by older pairing rules")
                 result_set = PathwayReactionSet.model_validate(data["result_set"])
                 reaction_lookup = {
                     key: [ReactionData.model_validate(item) for item in items]
@@ -735,6 +815,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
+                "pairing_version": self.MATCH_SET_PAIRING_VERSION,
                 "result_set": result_set.model_dump(mode="json"),
                 "reaction_lookup": {
                     key: [item.model_dump(mode="json") for item in items]

@@ -69,3 +69,63 @@ def test_fill_missing_lm_ids_handles_lmsd_error(monkeypatch):
     updated = mgr.fill_missing_lm_ids_from_lmsd()
     assert updated == 0
     assert mgr.dataset.lipids[0].lm_id is None
+
+
+def test_fill_missing_lm_ids_also_sets_abbrevs(monkeypatch):
+    q = QuantifiedLipid(input_name='Oleoyl-CoA', standardized_name='Oleoyl-CoA', values={})
+    mgr = DataManager()
+    mgr.dataset = LipidDataset(samples=[], lipids=[q])
+
+    def fake_get(names):
+        return [{'input_name': 'Oleoyl-CoA', 'lm_id': 'LMFA07050356', 'abbrev': 'CoA 18:1', 'abbrev_chains': None}]
+
+    monkeypatch.setattr(LMSD, 'get_lm_ids_by_name', fake_get)
+
+    assert mgr.fill_missing_lm_ids_from_lmsd() == 1
+    lipid = mgr.dataset.lipids[0]
+    assert lipid.lm_id == 'LMFA07050356'
+    assert lipid.abbrev == 'CoA 18:1'
+    assert lipid.abbrev_chains is None
+
+
+def test_annotate_with_lmsd_details_sets_abbrevs():
+    from lipidmaps.data.models.lmsd import LMSDResult
+
+    pc = QuantifiedLipid(input_name='PC 16:0_18:1', lm_id='LMGP01010005', values={})
+    fa = QuantifiedLipid(input_name='FA(16:0)', lm_id='LMFA01010001', values={})
+    other = QuantifiedLipid(input_name='X', lm_id='LMXX0000', values={})
+    mgr = DataManager()
+    dataset = LipidDataset(samples=[], lipids=[pc, fa, other])
+    molecules = [
+        LMSDResult(lm_id='LMGP01010005', abbrev='PC 34:1', abbrev_chains='PC 16:0_18:1'),
+        LMSDResult(lm_id='LMFA01010001', abbrev='FA 16:0', abbrev_chains=float('nan')),
+    ]
+
+    assert mgr.annotate_lipids_with_lmsd_details(dataset=dataset, molecules=molecules) == 2
+    assert (pc.abbrev, pc.abbrev_chains) == ('PC 34:1', 'PC 16:0_18:1')
+    assert (fa.abbrev, fa.abbrev_chains) == ('FA 16:0', None)  # NaN from TSV fallback ignored
+    assert (other.abbrev, other.abbrev_chains) == (None, None)
+
+
+def test_get_molecules_by_lm_id_sends_lmsd_ids(monkeypatch):
+    import lipidmaps.data.models.lmsd as lmsd_module
+
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+        text = ''
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return [{'lm_id': 'LMFA01010001', 'abbrev': 'FA 16:0'}]
+
+    def fake_post(url, json=None, timeout=None, **kwargs):
+        captured['json'] = json
+        return FakeResponse()
+
+    monkeypatch.setattr(lmsd_module, 'post_with_retry', fake_post)
+
+    results = LMSD.get_molecules_by_lm_id(['LMFA01010001'])
+    assert captured['json'] == {'lmsd_ids': ['LMFA01010001']}
+    assert results[0].abbrev == 'FA 16:0'

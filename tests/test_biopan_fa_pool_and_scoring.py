@@ -77,36 +77,52 @@ def test_lyso_seeds_fa_pool_when_no_measured_fa():
 def test_lyso_excluded_from_fa_pool_when_fa_measured():
     """Once any FA is measured, legacy BioPAN stops synthesising from lyso
     chains, so an LPS product no longer seeds the FA that validates its own
-    release. The measured FA stays; the lyso-only chains drop out."""
+    release. The measured, processed FA stay; the lyso-only chains drop out."""
     dataset = _ps_lps_dataset()
-    # Add a measured FA species (present across all samples).
+    # Measured FA 16:0 and 18:0 are linked by elongation, so both are processed.
+    values = {s.sample_name: 1.0 for s in dataset.samples}
+    dataset.lipids.append(QuantifiedLipid(input_name="FA(16:0)", values=values))
+    dataset.lipids.append(QuantifiedLipid(input_name="FA(18:0)", values=values))
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    _, fa_names, _ = exporter._get_matching_inputs(dataset)
+
+    assert fa_names == ["FA(16:0)", "FA(18:0)"]  # measured, processed FA only
+    for excluded in ("FA 18:1", "FA 20:4", "FA 22:6"):
+        assert excluded not in fa_names, f"{excluded} should not be lyso-seeded once FA is measured"
+
+
+def test_unprocessed_measured_fa_not_released():
+    """Legacy releases only *processed* measured FA (fa_processed_gr): an FA with
+    no elongation/desaturation link to another measured FA is left out, so with
+    FA 16:0 measured on its own there is nothing to release."""
+    dataset = _ps_lps_dataset()
     values = {s.sample_name: 1.0 for s in dataset.samples}
     dataset.lipids.append(QuantifiedLipid(input_name="FA(16:0)", values=values))
     exporter = BioPANPathwayExporter(dataset=dataset)
 
     _, fa_names, _ = exporter._get_matching_inputs(dataset)
 
-    assert "FA 16:0" in fa_names  # measured FA retained
-    for excluded in ("FA 18:1", "FA 20:4", "FA 22:6"):
-        assert excluded not in fa_names, f"{excluded} should not be lyso-seeded once FA is measured"
+    assert fa_names == []
 
 
-def test_union_still_includes_full_structure_inferred_fa():
-    """The union must still surface FAs inferred from full-structure species,
-    independent of the mono-acyl gate. With a measured FA present (so mono-acyl
-    inference is off), FA 18:1 from a full-structure PC is still pooled."""
+def test_full_structure_chains_not_pooled_when_fa_measured():
+    """With measured FA, legacy releases only those (processed) FA: chains
+    inferred from full-structure species (FA 18:1 from PC 16:0_18:1) are not
+    added to the release pool."""
     samples = [SampleMetadata(sample_name="s1", group="g")]
     lipids = [
         QuantifiedLipid(input_name="PC 16:0_18:1", values={"s1": 1.0}),
-        QuantifiedLipid(input_name="FA(16:0)", values={"s1": 1.0}),  # measured FA -> gate off
+        QuantifiedLipid(input_name="FA(16:0)", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA(18:0)", values={"s1": 1.0}),
     ]
     dataset = LipidDataset(samples=samples, lipids=lipids)
     exporter = BioPANPathwayExporter(dataset=dataset)
 
     _, fa_names, _ = exporter._get_matching_inputs(dataset)
 
-    assert "FA 16:0" in fa_names  # measured
-    assert "FA 18:1" in fa_names  # inferred from the full-structure PC despite gate off
+    assert fa_names == ["FA(16:0)", "FA(18:0)"]
+    assert "FA 18:1" not in fa_names
 
 
 def test_release_reaction_scores_full_matched_species_set():

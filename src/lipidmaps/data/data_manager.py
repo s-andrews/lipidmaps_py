@@ -457,6 +457,15 @@ class DataManager(LipidmapsBaseModel):
     # This allows it to be used as a standalone method for filling lm_id details on any list of 
     # QuantifiedLipid objects, or as part of the main CSV processing flow.
 
+    @staticmethod
+    def _apply_lmsd_abbrevs(lipid: Any, abbrev: Any, abbrev_chains: Any) -> None:
+        """Copy LMSD's sum-composition (`abbrev`, e.g. "FA 16:0") and chain-level
+        (`abbrev_chains`, e.g. "PC 16:0_18:1") abbreviations onto a lipid. Only
+        non-empty strings are applied (the TSV fallback can yield NaN floats)."""
+        for field, value in (("abbrev", abbrev), ("abbrev_chains", abbrev_chains)):
+            if isinstance(value, str) and value.strip() and hasattr(lipid, field):
+                setattr(lipid, field, value.strip())
+
     def fill_missing_lm_ids_from_lmsd(
         self, quantified: Optional[List[Any]] = None, use_standardized_name: bool = True
     ) -> int:
@@ -522,6 +531,7 @@ class DataManager(LipidmapsBaseModel):
             if lm_id:
                 try:
                     quantified[idx].lm_id = lm_id
+                    self._apply_lmsd_abbrevs(quantified[idx], item.get("abbrev"), item.get("abbrev_chains"))
                     # Optionally record which field matched (if model supports it)
                     if hasattr(quantified[idx], "matched_field"):
                         setattr(quantified[idx], "matched_field", item.get("matched_field"))
@@ -590,7 +600,7 @@ class DataManager(LipidmapsBaseModel):
         return dataset.fill_generic_lm_ids_from_headgroups()
 
     def annotate_lipids_with_lmsd_details(self, dataset: Optional[LipidDataset] = None, molecules: Optional[List[LMSDResult]] = None) -> int:
-        """Annotate quantified lipids with additional LMSD details (abbrev, generic_lm_id).
+        """Annotate quantified lipids with additional LMSD details (generic_lm_id, abbrev, abbrev_chains).
 
         This collects LM IDs present on the provided `quantified` list (or
         manager's dataset), queries `LMSD.get_molecules_by_lm_ids`, and maps
@@ -632,6 +642,7 @@ class DataManager(LipidmapsBaseModel):
             try:
                 if hasattr(q, "generic_lm_id") and item.generic_lm_id:
                     q.generic_lm_id = item.generic_lm_id
+                self._apply_lmsd_abbrevs(q, item.abbrev, item.abbrev_chains)
                 updated += 1
             except Exception:
                 logger.exception(f"Failed to annotate lipid {getattr(q, 'input_name', None)} with LMSD details")

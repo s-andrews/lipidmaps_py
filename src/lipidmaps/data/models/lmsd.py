@@ -171,7 +171,9 @@ class LMSD:
             List of dictionaries with molecule details,
             or an error dictionary with an `error` key on failure.
         """
-        data = {"lmids": lm_ids}
+        # The /api/molecules/lmids route reads "lmsd_ids"; sending "lmids" made it
+        # look up nothing, so LMSD details were never applied.
+        data = {"lmsd_ids": lm_ids}
         try:
             logger.info("Sending request to LMSD API for LM IDs")
             response = post_with_retry(

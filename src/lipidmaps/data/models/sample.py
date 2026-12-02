@@ -173,6 +173,19 @@ class QuantifiedLipid(LipidmapsBaseModel):
     def structure(self) -> LipidStructure:
         if self._structure is not None:
             return self._structure
+        # Use the RefMet name when it parses to acyl chains; otherwise fall back to
+        # LMSD's sum-composition abbreviation, then to the user's input name.
+        # RefMet gives trivial names for fatty acyls ("Palmitic acid",
+        # "Oleoyl-CoA") that parse to no chains, while LMSD's abbrev ("FA 16:0",
+        # "CoA 18:1") and the input ("FA(16:1)", "FaCoA(18:1)") do.
+        for name in (self.standardized_name, self.abbrev, self.input_name):
+            if not name:
+                continue
+            parsed = parse_lipid(name)
+            if parsed is not None and parsed.chains:
+                self._structure = parsed
+                return self._structure
+        # No name yields chains (e.g. "Cholesterol"): keep the previous behaviour.
         std = self.standardized_name
         std_lower = std.lower() if std is not None else ""
         if std is not None and "FA" not in self.input_name and "-coa" not in std_lower:
