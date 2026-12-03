@@ -47,7 +47,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # an earlier version is rebuilt instead of silently reused.
     # 2: measured FA/FaCoA detected from input names; FA-release pool limited to
     #    processed FA; FA-release pairs consumed greedily in dataset order.
-    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 2
+    # 3: no greedy consumption unless legacy_substrate_consumption is on.
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 3
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -67,9 +68,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # FaCoA-addition reactions: for each sum-composition class reaction each
     # product is assigned to a single reactant (reactants ordered by ascending
     # carbons then double bonds) and reactants left with no products are dropped.
-    # Off by default: FaCoA-addition reactions then keep every connected pair
-    # (which already gives legacy's z-scores), while FA-release reactions are
-    # always consumed greedily in dataset order, as legacy does.
+    # Off by default: no reaction is consumed and every connected pair is kept.
     legacy_substrate_consumption: bool = Field(default=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -638,18 +637,12 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             use_full_structure=True,
         )
         result_set.dataset_lipid_count = len(resolved_dataset.lipids)
+        # Greedy one-product-per-reactant claiming only in legacy mode. With it off
+        # every reactant able to make a product keeps the pair, so forward and
+        # backward species reactions both appear; FA-release subclass z-scores
+        # then differ from legacy (e.g. PA->LPA 0.707 vs -1.520).
         if self.legacy_substrate_consumption:
             self._apply_legacy_substrate_consumption(result_set)
-        else:
-            # FA-release reactions follow legacy BioPAN by default: without the
-            # greedy one-product-per-reactant claim every reactant able to release
-            # a measured FA counts, which inflates the reactant sum and moved the
-            # subclass z-scores away from legacy (e.g. PA->LPA 0.707 vs -1.520).
-            self._apply_legacy_substrate_consumption(
-                result_set,
-                reaction_types=frozenset({ReactionType.FA_RELEASE}),
-                order_key=self._dataset_order_key(resolved_dataset),
-            )
         return result_set, reaction_lookup
 
     @staticmethod
