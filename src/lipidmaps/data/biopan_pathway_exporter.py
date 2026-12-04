@@ -25,6 +25,7 @@ from .utils.chain_parser import (
     get_common_fa_names,
     infer_facoa_from_lipids,
     infer_fa_from_lipids,
+    parse_lipid,
 )
 from .utils.fa_reactions import get_fa_reactions
 from .utils.lipid_categories import category_for, category_sort_key
@@ -48,7 +49,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # 2: measured FA/FaCoA detected from input names; FA-release pool limited to
     #    processed FA; FA-release pairs consumed greedily in dataset order.
     # 3: no greedy consumption unless legacy_substrate_consumption is on.
-    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 3
+    # 4: legacy consumption walks reactants in input-row order (was carbons/DB).
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 4
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -66,8 +68,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # When True, reproduce the legacy BioPAN greedy substrate-consumption
     # (get_reaction_fa_coa in lib_parse_data.r) for both FA-release and
     # FaCoA-addition reactions: for each sum-composition class reaction each
-    # product is assigned to a single reactant (reactants ordered by ascending
-    # carbons then double bonds) and reactants left with no products are dropped.
+    # product is assigned to a single reactant (reactants walked in input-file
+    # row order, as legacy r_match is) and reactants left with no products are
+    # dropped.
     # Off by default: no reaction is consumed and every connected pair is kept.
     legacy_substrate_consumption: bool = Field(default=False)
 
@@ -642,7 +645,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # backward species reactions both appear; FA-release subclass z-scores
         # then differ from legacy (e.g. PA->LPA 0.707 vs -1.520).
         if self.legacy_substrate_consumption:
-            self._apply_legacy_substrate_consumption(result_set)
+            self._apply_legacy_substrate_consumption(
+                result_set, order_key=self._dataset_order_key(resolved_dataset)
+            )
         return result_set, reaction_lookup
 
     @staticmethod
@@ -653,16 +658,28 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         """Sort key placing species in the order they appear in the input file.
 
         Legacy BioPAN walks reactants in input-row order when it consumes
-        products (get_reaction_fa_coa). Species not found in the dataset sort
-        last, by size.
+        products: r_match is the input file's first column filtered by class
+        (parse_data.r / get_group_reaction_list), never sorted. When reactant and
+        product levels differ, legacy collapses full names to sum composition and
+        keeps the first occurrence, so each row also registers its sum-composition
+        name. Species not found in the dataset sort last, by size.
         """
         position: Dict[str, int] = {}
+        sum_position: Dict[str, int] = {}
         for index, lipid in enumerate(dataset.lipids):
             for name in (lipid.input_name, getattr(lipid, "standardized_name", None)):
                 key = self._species_key(name)
-                if key:
-                    position.setdefault(key, index)
-        unknown = len(position) + 1
+                if not key:
+                    continue
+                position.setdefault(key, index)
+                try:
+                    parsed = parse_lipid(name)
+                except Exception:
+                    continue
+                sum_key = self._species_key(f"{parsed.headgroup} {parsed.sum_composition}")
+                if sum_key:
+                    sum_position.setdefault(sum_key, index)
+        unknown = len(dataset.lipids) + 1
 
         def key(struct: Any) -> Tuple[int, int, int]:
             index = unknown
@@ -671,6 +688,14 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                 if found is not None:
                     index = found
                     break
+            else:
+                headgroup = getattr(struct, "headgroup", None)
+                if headgroup:
+                    found = sum_position.get(
+                        self._species_key(f"{headgroup} {struct.sum_composition}")
+                    )
+                    if found is not None:
+                        index = found
             return (index, struct.total_carbons, struct.total_double_bonds)
 
         return key
@@ -684,7 +709,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         """Greedy one-pass substrate consumption matching legacy BioPAN.
 
         Mirrors get_reaction_fa_coa (lib_parse_data.r): per class reaction, walk
-        the reactants in ascending (carbons, double_bonds) order, let each claim
+        the reactants in order (input-row order via `_dataset_order_key` when
+        called from build_reaction_match_set), let each claim
         the still-available product species, then remove those products from the
         pool so a later reactant cannot reuse them. Reactants that claim nothing
         are dropped. Applies only to sum-composition reactions; full-structure
@@ -699,7 +725,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
 
         `reaction_types` limits consumption to those reaction types (default:
         FA-release and FaCoA-addition) and `order_key` sets the reactant order
-        (default: ascending carbons, then double bonds).
+        (default when omitted: ascending carbons, then double bonds; legacy
+        parity needs the dataset row order from `_dataset_order_key`).
         """
         from .utils.chain_parser import StructureLevel
 

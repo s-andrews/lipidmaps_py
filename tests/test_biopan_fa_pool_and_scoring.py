@@ -146,8 +146,8 @@ def test_release_reaction_scores_full_matched_species_set():
 
 def test_legacy_substrate_consumption_drops_orphan_reactant():
     """Legacy greedy consumption (get_reaction_fa_coa) assigns each product to a
-    single reactant in ascending (carbons, double_bonds) order and drops
-    reactants left with none. Default many-to-many keeps both."""
+    single reactant and drops reactants left with none. Called without an
+    order_key the fallback order is ascending (carbons, double_bonds)."""
     from lipidmaps.data.models.species_reaction import (
         PathwayReactionSet,
         ReactionMatchResult,
@@ -193,6 +193,74 @@ def test_legacy_substrate_consumption_drops_orphan_reactant():
     exporter._apply_legacy_substrate_consumption(rs2)
     surviving2 = {(p.reactant.total_carbons, p.reactant.total_double_bonds) for p in result2.pairs}
     assert surviving2 == {(16, 0), (18, 0)}
+
+
+def _lpc_pc_consumption_fixture(input_names):
+    """LPC 16:0 and LPC 18:0 both able to form the single product PC 34:0."""
+    from lipidmaps.data.models.species_reaction import (
+        PathwayReactionSet,
+        ReactionMatchResult,
+        SpeciesReactionPair,
+    )
+    from lipidmaps.data.utils.chain_parser import ChainParser
+
+    parser = ChainParser()
+    cr = ClassReaction(
+        reactant_class="LPC",
+        product_class="PC",
+        compound_require=CompoundRequirement.FACOA,
+        acyl_add=True,
+    )
+    pairs = [
+        SpeciesReactionPair(reactant=parser.parse(r), product=parser.parse("PC 34:0"), class_reaction=cr)
+        for r in ("LPC 16:0", "LPC 18:0")
+    ]
+    result = ReactionMatchResult(class_reaction=cr, pairs=pairs)
+    dataset = LipidDataset(
+        samples=[SampleMetadata(sample_name="s", group="g")],
+        lipids=[QuantifiedLipid(input_name=n, values={"s": 1.0}) for n in input_names],
+    )
+    exporter = BioPANPathwayExporter(dataset=dataset, legacy_substrate_consumption=True)
+    return exporter, dataset, result, PathwayReactionSet(results={"lpc,pc": result})
+
+
+def test_legacy_substrate_consumption_follows_input_row_order():
+    """Legacy r_match is the input file's first column filtered by class, never
+    sorted, so the reactant listed first claims the shared product even when it
+    has more carbons."""
+    exporter, dataset, result, rs = _lpc_pc_consumption_fixture(
+        ["LPC(18:0)", "PC(34:0)", "LPC(16:0)"]
+    )
+    exporter._apply_legacy_substrate_consumption(rs, order_key=exporter._dataset_order_key(dataset))
+    assert {p.reactant.total_carbons for p in result.pairs} == {18}
+
+
+def test_legacy_order_key_matches_collapsed_sum_composition():
+    """When levels differ legacy collapses full names to sum composition and
+    keeps the first occurrence; the row-order key must find those rows too."""
+    exporter, dataset, result, rs = _lpc_pc_consumption_fixture(
+        ["LPC 18:0/0:0", "PC 16:0_18:0", "LPC 16:0/0:0"]
+    )
+    order_key = exporter._dataset_order_key(dataset)
+    keys = sorted(order_key(p.reactant) for p in result.pairs)
+    # Both reactants resolve to their input rows, not the unknown/size fallback.
+    assert [k[0] for k in keys] == [0, 2]
+    exporter._apply_legacy_substrate_consumption(rs, order_key=order_key)
+    assert {p.reactant.total_carbons for p in result.pairs} == {18}
+
+
+def test_build_reaction_match_set_uses_row_order_in_legacy_mode(monkeypatch):
+    """build_reaction_match_set must pass the dataset row-order key."""
+    import lipidmaps.data.biopan_pathway_exporter as mod
+
+    exporter, dataset, result, rs = _lpc_pc_consumption_fixture(
+        ["LPC(18:0)", "PC(34:0)", "LPC(16:0)"]
+    )
+    monkeypatch.setattr(mod, "match_pathway_reactions", lambda **kwargs: rs)
+    monkeypatch.setattr(exporter, "_extract_class_reactions", lambda ds: ([], {}))
+    monkeypatch.setattr(exporter, "_get_matching_inputs", lambda ds: ([], [], []))
+    out, _ = exporter.build_reaction_match_set(dataset)
+    assert {p.reactant.total_carbons for p in out.results["lpc,pc"].pairs} == {18}
 
 
 def test_legacy_substrate_consumption_skips_cardiolipin_and_same_structure():
