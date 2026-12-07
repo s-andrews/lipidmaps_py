@@ -2219,16 +2219,90 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             rows = rows[:limit]
         return {"pathways": rows, "gene_uniprot": dict(self._gene_uniprot_lookup), "gene_taxonomy": {k: list(v) for k, v in self._gene_taxonomy_lookup.items()}, "gene_taxonomy_names": {k: list(v) for k, v in self._gene_taxonomy_name_lookup.items()}}
 
+    def _edge_reaction_details(
+        self,
+        result: ReactionMatchResult,
+        reaction_lookup: Dict[str, List[ReactionData]],
+    ) -> List[Dict[str, Any]]:
+        """Describe the database reactions behind one subclass (class-level) edge.
+
+        Shown in the edge-click modal of the subclass graph: one entry per
+        reaction with its equation, Rhea ids, EC numbers, genes (with taxonomy
+        names for the tooltip) and WikiPathways pathways.
+        """
+        reactions: List[Dict[str, Any]] = []
+        seen_reactions = set()
+        for reaction in reaction_lookup.get(result.reaction_key, []) or []:
+            identity = reaction.reaction_id if reaction.reaction_id is not None else id(reaction)
+            if identity in seen_reactions:
+                continue
+            seen_reactions.add(identity)
+
+            reactant_names = [c.display_name() for c in reaction.reactants]
+            product_names = [c.display_name() for c in reaction.products]
+
+            ec_numbers: List[Dict[str, str]] = []
+            seen_ec = set()
+            for protein in getattr(reaction, "proteins", []) or []:
+                if not isinstance(protein, dict):
+                    continue
+                ec = str(protein.get("ec_number") or "").strip()
+                if not ec or ec in seen_ec:
+                    continue
+                seen_ec.add(ec)
+                ec_numbers.append({"ec_number": ec, "description": str(protein.get("description") or "").strip()})
+
+            # Orthologs differ only by case (SGMS2 / Sgms2): keep the first
+            # spelling and merge the organisms of every variant.
+            genes_by_key: Dict[str, Dict[str, Any]] = {}
+            for symbol in self._get_reaction_gene_symbols(reaction):
+                gene = genes_by_key.setdefault(symbol.lower(), {"symbol": symbol, "taxonomy": []})
+                for name in self._gene_taxonomy_name_lookup.get(symbol, []):
+                    if name not in gene["taxonomy"]:
+                        gene["taxonomy"].append(name)
+            genes = list(genes_by_key.values())
+
+            pathways: List[Dict[str, str]] = []
+            seen_pathways = set()
+            for entry in getattr(reaction, "pathways", []) or []:
+                if not isinstance(entry, dict):
+                    continue
+                name = str(entry.get("pathway_name") or entry.get("name") or "").strip()
+                if not name or name in seen_pathways:
+                    continue
+                seen_pathways.add(name)
+                pathways.append({
+                    "name": name,
+                    "wikipathways_id": str(entry.get("wikipathways_id") or "").strip(),
+                })
+
+            reactions.append({
+                "reaction_id": reaction.reaction_id,
+                "name": reaction.reaction_name or " + ".join(reactant_names) + " -> " + " + ".join(product_names),
+                "reactants": reactant_names,
+                "products": product_names,
+                "rhea_ids": reaction.list_rhea_ids(),
+                "ec_numbers": ec_numbers,
+                "genes": genes,
+                "pathways": pathways,
+            })
+        return reactions
+
     def build_edge_details(
         self,
         level: str = "class",
         dataset: Optional[LipidDataset] = None,
         result_set: Optional[PathwayReactionSet] = None,
-    ) -> Dict[str, Dict[str, str]]:
+        reaction_lookup: Optional[Dict[str, List[ReactionData]]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
         resolved_dataset = self._get_dataset(dataset)
         resolved_result_set = result_set
-        if resolved_result_set is None:
-            resolved_result_set, _ = self.build_reaction_match_set(resolved_dataset)
+        if resolved_result_set is None or reaction_lookup is None:
+            built_set, built_lookup = self.build_reaction_match_set(resolved_dataset)
+            if resolved_result_set is None:
+                resolved_result_set = built_set
+            if reaction_lookup is None:
+                reaction_lookup = built_lookup
         lipid_lookup = self._build_lipid_lookup(resolved_dataset)
         by_headgroup = resolved_dataset.get_structures_by_headgroup()
         details: Dict[str, Dict[str, str]] = {}
@@ -2252,6 +2326,16 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                 "selected_re": ",".join(selected_reactants),
                 "non_selected_pro": ",".join([name for name in product_pool if name not in selected_products]),
                 "selected_pro": ",".join(selected_products),
+                "reactions": self._edge_reaction_details(result, reaction_lookup),
+                # Matched species-level conversions behind this class edge, for
+                # the species graph in the edge-click modal: [reactant, product].
+                "species_pairs": sorted({
+                    (
+                        self._display_name_for_structure(pair.reactant, lipid_lookup),
+                        self._display_name_for_structure(pair.product, lipid_lookup),
+                    )
+                    for pair in result.pairs
+                }),
             }
 
             if level == "species":
@@ -2479,16 +2563,21 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         self,
         dataset: LipidDataset,
         result_set: PathwayReactionSet,
+        reaction_lookup: Dict[str, List[ReactionData]],
     ) -> Dict[str, Any]:
         payloads: Dict[str, Any] = {}
         payloads.update({
             f"{name}.json": payload
-            for name, payload in self.build_edge_details(level="class", dataset=dataset, result_set=result_set).items()
+            for name, payload in self.build_edge_details(
+                level="class", dataset=dataset, result_set=result_set, reaction_lookup=reaction_lookup,
+            ).items()
             if not name.endswith(".json")
         })
         payloads.update({
             f"{name}.json": payload
-            for name, payload in self.build_edge_details(level="species", dataset=dataset, result_set=result_set).items()
+            for name, payload in self.build_edge_details(
+                level="species", dataset=dataset, result_set=result_set, reaction_lookup=reaction_lookup,
+            ).items()
             if not name.endswith(".json")
         })
         return payloads
@@ -2536,6 +2625,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         edge_detail_payloads = self._build_edge_detail_payloads(
             dataset=resolved_dataset,
             result_set=result_set,
+            reaction_lookup=reaction_lookup,
         )
         comparison_payloads = {} if lazy else self._build_comparison_payloads(
             disease_group=disease_group,

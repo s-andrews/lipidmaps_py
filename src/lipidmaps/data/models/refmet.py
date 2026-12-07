@@ -5,6 +5,7 @@ from typing import List, Dict, Optional, Union, Any
 import requests
 from .base import LipidmapsBaseModel
 from ...http_utils import post_with_retry
+from ...config import LMSD_REACTIONS_BASE_URL
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,8 @@ class RefMetResult(LipidmapsBaseModel):
 
 
 class RefMet:
-    MWBaseURL = "https://dev.lipidmaps.org/api/refmet/names"  # Updated to local proxy endpoint
+    # Same host as the reactions API; set LMSD_REACTIONS_BASE_URL to point at a local site.
+    MWBaseURL = f"{LMSD_REACTIONS_BASE_URL.rstrip('/')}/api/refmet/names"
     DEFAULT_TIMEOUT_SECONDS = 30.0
     DEFAULT_BATCH_SIZE = 100
 

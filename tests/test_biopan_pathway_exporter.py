@@ -186,6 +186,10 @@ def test_reaction_exporter_builds_initial_reaction_assets(tmp_path):
     assert table["pathways"][0]["data"]["gene"] == "PLA2G15"
     assert edge["selected_re"] == "PC(34:1),PC(36:2)"
     assert edge["selected_pro"] == "PA(34:1),PA(36:2)"
+    # Subclass edge modal: species conversions behind the class edge, and the
+    # database reactions (none here: class_reactions are injected directly).
+    assert edge["species_pairs"] == [["PC(34:1)", "PA(34:1)"], ["PC(36:2)", "PA(36:2)"]]
+    assert edge["reactions"] == []
 
 
 def test_reaction_exporter_builds_species_tree_and_highlight_payload():

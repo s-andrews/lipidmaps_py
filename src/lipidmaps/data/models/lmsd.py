@@ -3,6 +3,7 @@ from typing import List, Dict, Optional, Union, Any
 import requests
 from .base import LipidmapsBaseModel
 from ...http_utils import post_with_retry
+from ...config import LMSD_REACTIONS_BASE_URL
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +22,9 @@ class LMSDResult(LipidmapsBaseModel):
         return self.model_dump()
 
 class LMSD:
-    LMSDNameUrl = "https://dev.lipidmaps.org/api/reactions/names"
-    LMSDLmidUrl = "https://dev.lipidmaps.org/api/molecules/lmids"
+    # Same host as the reactions API; set LMSD_REACTIONS_BASE_URL to point at a local site.
+    LMSDNameUrl = f"{LMSD_REACTIONS_BASE_URL.rstrip('/')}/api/reactions/names"
+    LMSDLmidUrl = f"{LMSD_REACTIONS_BASE_URL.rstrip('/')}/api/molecules/lmids"
 
 
     @staticmethod
