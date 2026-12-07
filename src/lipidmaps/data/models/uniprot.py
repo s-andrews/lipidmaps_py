@@ -10,6 +10,7 @@ from typing import Dict, List
 from pydantic import Field
 
 from .base import LipidmapsBaseModel
+from ...config import UNIPROT_CONNECT_TIMEOUT, UNIPROT_MAX_RETRIES, UNIPROT_READ_TIMEOUT
 from ...http_utils import get_with_retry
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,12 @@ class UniProtRheaClient(LipidmapsBaseModel):
     """Fetch reviewed UniProt entries associated with a Rhea reaction."""
 
     base_url: str = Field(default="https://rest.uniprot.org/uniprotkb/search")
-    timeout: int = Field(default=30, ge=1, le=300)
+    # Short limits (see config): genes are labels only, so a slow UniProt must not
+    # hold up a BioPAN run. Override with LIPIDMAPS_UNIPROT_* environment variables.
+    connect_timeout: float = Field(default_factory=lambda: UNIPROT_CONNECT_TIMEOUT, gt=0, le=300)
+    read_timeout: float = Field(default_factory=lambda: UNIPROT_READ_TIMEOUT, gt=0, le=300)
+    # Retries on 429/5xx responses. 0 = fail at once instead of backing off.
+    max_retries: int = Field(default_factory=lambda: UNIPROT_MAX_RETRIES, ge=0, le=10)
 
     def fetch_gene_records(self, rhea_id: str) -> List[UniProtGeneRecord]:
         """Return reviewed UniProt records for a Rhea identifier."""
@@ -41,7 +47,8 @@ class UniProtRheaClient(LipidmapsBaseModel):
                 "fields": "gene_primary,organism_id,organism_name,ec,accession",
                 "format": "tsv",
             },
-            timeout=self.timeout,
+            timeout=(self.connect_timeout, self.read_timeout),
+            max_retries=self.max_retries,
         )
         response.raise_for_status()
         return self._parse_tsv(response.text)

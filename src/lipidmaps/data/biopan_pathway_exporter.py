@@ -92,6 +92,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # ncbi_taxonomy). Used by the frontend for the gene hover tooltip.
     _gene_taxonomy_name_lookup: Dict[str, List[str]] = PrivateAttr(default_factory=dict)
     _uniprot_client: UniProtRheaClient = PrivateAttr(default_factory=UniProtRheaClient)
+    # Set after the first failed live UniProt lookup so the rest of the run skips
+    # UniProt instead of waiting for a timeout on every reaction.
+    _uniprot_unavailable: bool = PrivateAttr(default=False)
 
     def _get_dataset(self, dataset: Optional[LipidDataset] = None) -> LipidDataset:
         resolved_dataset = dataset or self.dataset
@@ -344,8 +347,24 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         for rhea_id in reaction.list_rhea_ids():
             genes = self._uniprot_gene_lookup.get(rhea_id)
             if genes is None:
+                if self._uniprot_unavailable:
+                    continue
+                try:
+                    records = self._uniprot_client.fetch_gene_records(rhea_id)
+                except Exception as exc:  # noqa: BLE001 - any UniProt problem is non-fatal
+                    # Genes are display labels only; an unreachable, slow or
+                    # misbehaving UniProt must not abort the pathway analysis.
+                    # Not cached, so a later run fetches them once UniProt works.
+                    logger.warning(
+                        "UniProt gene lookup failed for rhea:%s (%s); continuing without "
+                        "live UniProt genes for the rest of this run",
+                        rhea_id,
+                        exc.__class__.__name__,
+                    )
+                    self._uniprot_unavailable = True
+                    continue
                 genes = []
-                for record in self._uniprot_client.fetch_gene_records(rhea_id):
+                for record in records:
                     symbol = record.gene_primary.strip()
                     if not symbol:
                         continue

@@ -36,6 +36,20 @@ LMSD_REACTIONS_BASE_URL = os.getenv(
 	"LMSD_REACTIONS_BASE_URL", "https://dev.lipidmaps.org"
 )
 
+# Live UniProt gene lookups (BioPAN fallback when the reactions API has no
+# genes). Genes are display labels only, so keep these short: a slow or
+# unreachable UniProt must never hold up an analysis.
+def _env_float(name: str, default: float) -> float:
+	try:
+		return float(os.getenv(name, default))
+	except (TypeError, ValueError):
+		return default
+
+
+UNIPROT_CONNECT_TIMEOUT = _env_float("LIPIDMAPS_UNIPROT_CONNECT_TIMEOUT", 5.0)
+UNIPROT_READ_TIMEOUT = _env_float("LIPIDMAPS_UNIPROT_READ_TIMEOUT", 10.0)
+UNIPROT_MAX_RETRIES = int(_env_float("LIPIDMAPS_UNIPROT_MAX_RETRIES", 0))
+
 # User-Agent sent on all outbound HTTP requests. Identifies this package to
 # remote services; some hosts block the default `python-requests` UA via bot
 # protection, so we always send an explicit identifier.
