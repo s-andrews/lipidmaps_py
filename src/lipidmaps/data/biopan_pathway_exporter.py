@@ -50,7 +50,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     #    processed FA; FA-release pairs consumed greedily in dataset order.
     # 3: no greedy consumption unless legacy_substrate_consumption is on.
     # 4: legacy consumption walks reactants in input-row order (was carbons/DB).
-    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 4
+    # 5: full-structure FaCoA addition requires the product to carry the added
+    #    chain (LPC 16:0 -> PC 17:0_17:1 no longer matches).
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 5
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -79,7 +81,6 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     _edge_cache: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = PrivateAttr(default_factory=dict)
     _reaction_table_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = PrivateAttr(default_factory=dict)
     _pathway_table_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = PrivateAttr(default_factory=dict)
-    _reaction_gene_lookup: Optional[Dict[str, List[str]]] = PrivateAttr(default=None)
     _uniprot_gene_lookup: Dict[str, List[str]] = PrivateAttr(default_factory=dict)
     # gene symbol -> UniProt accession, used by the frontend to link each gene to
     # its UniProt entry page. Populated from the API-provided genes and (on the
@@ -201,52 +202,6 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                 lookup.setdefault(structure_label, lipid)
         return lookup
 
-    def _load_reaction_gene_lookup(self) -> Dict[str, List[str]]:
-        if self._reaction_gene_lookup is not None:
-            return self._reaction_gene_lookup
-
-        lookup: Dict[str, List[str]] = {}
-        sql_path = Path(__file__).resolve().parents[3] / "reactions_genes.sql"
-        if not sql_path.exists():
-            self._reaction_gene_lookup = lookup
-            return lookup
-
-        in_copy_block = False
-        with sql_path.open(encoding="utf-8") as handle:
-            for raw_line in handle:
-                line = raw_line.rstrip("\n")
-                if not in_copy_block:
-                    if line.startswith("COPY public.reactions_genes "):
-                        in_copy_block = True
-                    continue
-
-                if line == "\\.":
-                    break
-
-                parts = line.split("\t")
-                if len(parts) < 5:
-                    continue
-
-                reaction_id = parts[1].strip()
-                gene_name = parts[4].strip()
-                if not reaction_id or not gene_name:
-                    continue
-
-                lookup.setdefault(reaction_id, [])
-                if gene_name not in lookup[reaction_id]:
-                    lookup[reaction_id].append(gene_name)
-
-        self._reaction_gene_lookup = lookup
-        return lookup
-
-    @staticmethod
-    def _reaction_identifier(reaction: ReactionData) -> Optional[str]:
-        for key in ("reaction_id", "id"):
-            value = getattr(reaction, key, None)
-            if value is not None:
-                return str(value).strip()
-        return None
-
     @staticmethod
     def _entry_value(entry: Any, key: str) -> Any:
         if isinstance(entry, dict):
@@ -333,11 +288,6 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                 if value:
                     add(value)
                     break
-
-        reaction_id = self._reaction_identifier(reaction)
-        if reaction_id:
-            for symbol in self._load_reaction_gene_lookup().get(reaction_id, []):
-                add(symbol)
 
         if ordered:
             return ordered

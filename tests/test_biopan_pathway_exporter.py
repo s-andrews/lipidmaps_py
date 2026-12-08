@@ -41,7 +41,6 @@ def make_pathway_dataset() -> LipidDataset:
     dataset = make_reaction_dataset()
     def test_pathway_exporter_reads_object_gene_entries_and_fallback():
         exporter = BioPANPathwayExporter()
-        exporter._reaction_gene_lookup = {"411": ["HSD3B2", "HSD3B1", "CYP11A1"]}
 
         reaction = ReactionData(
             reaction_id=411,
@@ -49,7 +48,7 @@ def make_pathway_dataset() -> LipidDataset:
             proteins=[SimpleNamespace(protein_gene_name="HSD3B1")],
         )
 
-        assert exporter._get_reaction_gene_symbols(reaction) == ["HSD3B2", "HSD3B1", "CYP11A1"]
+        assert exporter._get_reaction_gene_symbols(reaction) == ["HSD3B2", "HSD3B1"]
     dataset.reactions = [
         ReactionData(
             reactants=[CompoundComponent(compound_name="PC", compound_headgroup="PC")],
@@ -402,9 +401,8 @@ def test_pathway_exporter_builds_multistep_chain_and_gene_aggregation(tmp_path):
     assert highlight["edges"] == "#DG360PE360,#PE360PC360"
 
 
-def test_pathway_exporter_reads_gene_name_fields_and_reaction_gene_fallback():
+def test_pathway_exporter_reads_gene_name_fields():
     exporter = BioPANPathwayExporter()
-    exporter._reaction_gene_lookup = {"411": ["HSD3B2", "HSD3B1"]}
 
     reaction = ReactionData(
         reaction_id=411,
@@ -415,13 +413,15 @@ def test_pathway_exporter_reads_gene_name_fields_and_reaction_gene_fallback():
     assert exporter._get_reaction_gene_symbols(reaction) == ["HSD3B2", "HSD3B1"]
 
 
-def test_pathway_exporter_uses_reaction_gene_lookup_when_payload_omits_gene_names():
+def test_pathway_exporter_has_no_local_gene_source():
+    # Genes come only from the reactions API (or the live UniProt fallback via
+    # rhea_id). The reactions_genes.sql dump is for data transfer only and is
+    # not read, so a reaction without API genes or rhea id gets no genes.
     exporter = BioPANPathwayExporter()
-    exporter._reaction_gene_lookup = {"411": ["HSD3B2", "HSD3B1"]}
 
     reaction = ReactionData(reaction_id=411)
 
-    assert exporter._get_reaction_gene_symbols(reaction) == ["HSD3B2", "HSD3B1"]
+    assert exporter._get_reaction_gene_symbols(reaction) == []
 
 
 def test_pathway_exporter_prefers_api_genes_over_uniprot_lookup():

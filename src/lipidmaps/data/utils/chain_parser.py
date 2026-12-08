@@ -149,14 +149,18 @@ class ChainParser:
             parse("Cer d18:1/18:0") -> sphingolipid with backbone
             parse("ST") -> molecular species
         """
-        name = name.strip()
-        
+        input_name = name.strip()
+        # Drop double-bond position/geometry annotations that follow a chain
+        # ("20:4(5Z,8Z,11Z,14Z)" -> "20:4"). Otherwise the parenthesised
+        # annotation is taken as the structure and the totals come out 0:0.
+        name = cls._strip_bond_positions(input_name)
+
         # Try to extract headgroup
         headgroup = cls._extract_headgroup(name)
         if not headgroup:
             # Might be a molecular species without parentheses
             return LipidStructure(
-                input_name=name,
+                input_name=input_name,
                 headgroup=name,
                 level=StructureLevel.MOLECULAR,
             )
@@ -170,7 +174,7 @@ class ChainParser:
         if not structure:
             # No structure info (e.g., just "PC" or "SPB")
             return LipidStructure(
-                input_name=name,
+                input_name=input_name,
                 headgroup=headgroup,
                 level=StructureLevel.MOLECULAR,
                 linkage_type=linkage,
@@ -183,7 +187,7 @@ class ChainParser:
         total_c, total_db = cls._calculate_totals(backbone, chains, structure)
         
         return LipidStructure(
-            input_name=name,
+            input_name=input_name,
             headgroup=headgroup,
             chains=chains,
             backbone=backbone,
@@ -193,6 +197,15 @@ class ChainParser:
             linkage_type=linkage,
         )
     
+    # A parenthesised group directly after a chain C:DB, e.g. the "(11Z)" in
+    # "20:1(11Z)". "PC(34:1)" is untouched: its "(" follows the headgroup.
+    _BOND_POSITIONS = re.compile(r"(\d+:\d+)\([^()]*\)")
+
+    @classmethod
+    def _strip_bond_positions(cls, name: str) -> str:
+        """Remove double-bond position/geometry annotations from chain notation."""
+        return cls._BOND_POSITIONS.sub(r"\1", name)
+
     @classmethod
     def _extract_headgroup(cls, name: str) -> Optional[str]:
         """Extract the headgroup from a lipid name."""

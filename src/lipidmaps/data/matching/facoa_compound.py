@@ -12,7 +12,7 @@ from ..models.species_reaction import (
     ReactionMatchResult,
     ReactionType,
 )
-from ..utils.chain_parser import AcylChain, LipidStructure
+from ..utils.chain_parser import AcylChain, LipidStructure, StructureLevel
 from .base import MatcherContext, ReactionMatcher
 
 
@@ -136,47 +136,48 @@ class FACoACompoundMatcherFullStructure(ReactionMatcher):
             if facoa is None:
                 continue
             
-            # If we have full structure on both sides, verify chain compatibility
-            if reactant.chains and product.chains:
+            # A product that lists its chains must actually carry the added
+            # acyl chain; a sum-composition product ("PC 34:1") only has the
+            # totals to go on, which were checked above.
+            if product.level == StructureLevel.FULL:
                 if self._chains_compatible(reactant.chains, product.chains, facoa):
                     matches.append((product, facoa))
             else:
-                # Sum composition match is sufficient
                 matches.append((product, facoa))
-        
+
         return matches
-    
+
+    @staticmethod
     def _chains_compatible(
-        self,
         reactant_chains: List[AcylChain],
         product_chains: List[AcylChain],
         added_chain: AcylChain,
     ) -> bool:
-        """Check if product contains reactant chains + added FACoA.
-        
-        Product should have all chains from reactant plus the added FACoA.
+        """Whether a full-structure product is reactant chains + the added acyl chain.
+
+        Mirror of the FA-release full-structure rule: one occurrence of the
+        added chain is removed from the product (``TG 16:0_18:1_18:1`` + CoA
+        18:1 leaves ``16:0, 18:1``) and what remains must be the reactant's
+        chains, compared order-independently. ``0:0`` placeholders
+        (``LPC 16:0/0:0``) are ignored. When the reactant is only a sum
+        composition (``DG 34:1`` parses to the single pseudo-chain ``34:1``)
+        the remaining chains cannot be compared one by one; their totals
+        already equal the reactant's, so the pair is kept.
+
+        Legacy R (``get_reaction_fa_coa_full``) builds the exact name
+        ``Pro(<reactant chains>_<facoa>)`` instead, which also rejects
+        ``LPC 16:0 -> PC 17:0_17:1`` but misses ``LPC 18:1 + CoA 16:0 ->
+        PC 16:0_18:1`` because of chain order.
         """
-        # Simple check: product should have one more chain
-        if len(product_chains) != len(reactant_chains) + 1:
-            # Could still be valid if chains merged at sum level
+        def real(chains: List[AcylChain]) -> List[str]:
+            return [c.notation for c in chains if c.carbons or c.double_bonds]
+
+        remaining = real(product_chains)
+        if added_chain.notation not in remaining:
+            return False
+        remaining.remove(added_chain.notation)  # one occurrence only
+
+        reactant = real(reactant_chains)
+        if len(reactant) != len(remaining):
             return True
-        
-        # Build multiset of product chains
-        product_chain_set = {}
-        for chain in product_chains:
-            key = chain.notation
-            product_chain_set[key] = product_chain_set.get(key, 0) + 1
-        
-        # Remove reactant chains
-        for chain in reactant_chains:
-            key = chain.notation
-            if key in product_chain_set and product_chain_set[key] > 0:
-                product_chain_set[key] -= 1
-        
-        # Remaining should match added FACoA
-        remaining = [k for k, v in product_chain_set.items() if v > 0]
-        if len(remaining) == 1 and remaining[0] == added_chain.notation:
-            return True
-        
-        # Could be positional isomers - accept at sum level
-        return True
+        return sorted(reactant) == sorted(remaining)
