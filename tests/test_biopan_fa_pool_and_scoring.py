@@ -92,18 +92,33 @@ def test_lyso_excluded_from_fa_pool_when_fa_measured():
         assert excluded not in fa_names, f"{excluded} should not be lyso-seeded once FA is measured"
 
 
-def test_unprocessed_measured_fa_not_released():
+def test_unprocessed_measured_fa_not_released_in_legacy_mode():
     """Legacy releases only *processed* measured FA (fa_processed_gr): an FA with
     no elongation/desaturation link to another measured FA is left out, so with
     FA 16:0 measured on its own there is nothing to release."""
     dataset = _ps_lps_dataset()
     values = {s.sample_name: 1.0 for s in dataset.samples}
     dataset.lipids.append(QuantifiedLipid(input_name="FA(16:0)", values=values))
-    exporter = BioPANPathwayExporter(dataset=dataset)
+    exporter = BioPANPathwayExporter(dataset=dataset, legacy_substrate_consumption=True)
 
     _, fa_names, _ = exporter._get_matching_inputs(dataset)
 
     assert fa_names == []
+
+
+def test_all_measured_fa_released_by_default():
+    """By default every measured unmodified FA may be released, including FA with
+    no step in the FA network (14:0, 22:6) or no measured network neighbour.
+    Oxidised FA (oxylipins) are not part of the release pool."""
+    dataset = _ps_lps_dataset()
+    values = {s.sample_name: 1.0 for s in dataset.samples}
+    for name in ("FA(16:0)", "FA 14:0", "FA 22:6", "FA 20:4;O3"):
+        dataset.lipids.append(QuantifiedLipid(input_name=name, values=values))
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    _, fa_names, _ = exporter._get_matching_inputs(dataset)
+
+    assert fa_names == ["FA(16:0)", "FA 14:0", "FA 22:6"]
 
 
 def test_full_structure_chains_not_pooled_when_fa_measured():
@@ -123,6 +138,43 @@ def test_full_structure_chains_not_pooled_when_fa_measured():
 
     assert fa_names == ["FA(16:0)", "FA(18:0)"]
     assert "FA 18:1" not in fa_names
+
+
+def test_measured_fa_seed_facoa_pool_when_no_facoa_measured():
+    """Legacy adds FACoA(x) for every measured FA(x) when no FACoA is measured.
+    Every measured FA (processed or not) yields its CoA; modified FA do not."""
+    samples = [SampleMetadata(sample_name="s1", group="g")]
+    lipids = [
+        QuantifiedLipid(input_name="PC 16:0_18:1", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA(20:4)", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA 22:6", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA 20:4;O", values={"s1": 1.0}),
+    ]
+    dataset = LipidDataset(samples=samples, lipids=lipids)
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    _, _, facoa_names = exporter._get_matching_inputs(dataset)
+
+    assert facoa_names[:2] == ["CoA 20:4", "CoA 22:6"]  # from measured FA, first
+    assert {"CoA 16:0", "CoA 18:1"} <= set(facoa_names)  # full-structure chains kept
+    assert not any(";" in name for name in facoa_names)
+
+
+def test_measured_fa_replace_common_facoa_fallback():
+    """With measured FA but no full-structure chains, the CoA pool comes from the
+    measured FA instead of the generic common-FA list."""
+    samples = [SampleMetadata(sample_name="s1", group="g")]
+    lipids = [
+        QuantifiedLipid(input_name="FA(18:0)", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA(18:1)", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="LPC 18:1", values={"s1": 1.0}),
+    ]
+    dataset = LipidDataset(samples=samples, lipids=lipids)
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    _, _, facoa_names = exporter._get_matching_inputs(dataset)
+
+    assert facoa_names == ["CoA 18:0", "CoA 18:1"]
 
 
 def test_release_reaction_scores_full_matched_species_set():

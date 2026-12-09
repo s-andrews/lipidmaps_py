@@ -52,7 +52,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # 4: legacy consumption walks reactants in input-row order (was carbons/DB).
     # 5: full-structure FaCoA addition requires the product to carry the added
     #    chain (LPC 16:0 -> PC 17:0_17:1 no longer matches).
-    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 5
+    # 6: no FaCoA measured -> every measured FA seeds its CoA; FA-release pool is
+    #    all measured unmodified FA (processed-FA filter only in legacy mode).
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 6
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -540,13 +542,22 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # over-match release pairs and inflate the subclass z-score.
         infer_mono_acyl = not (measured_fa or measured_facoa)
 
-        if measured_fa:
-            # FA species are measured: like legacy BioPAN (fa_acyl from
-            # fa_processed_gr in parse_data.r), only *processed* measured FA may be
-            # released, i.e. those linked to another measured FA by an
-            # elongation/desaturation step. Nothing is added from reactions or
-            # inferred chains, and an empty result means no FA-release pairs.
+        if measured_fa and self.legacy_substrate_consumption:
+            # Legacy mode: like legacy BioPAN (fa_acyl from fa_processed_gr in
+            # parse_data.r), only *processed* measured FA may be released, i.e.
+            # those linked to another measured FA by an elongation/desaturation
+            # step. FA with no step in the network (14:0, 22:6) are never released.
             fa_names = self._processed_fa_names(measured_fa)
+        elif measured_fa:
+            # FA species are measured: every measured (unmodified) FA may be
+            # released. Release by a phospholipase/lipase does not depend on the
+            # FA being elongated or desaturated, so the legacy processed-FA filter
+            # is not applied. Oxidised FA (FA 20:4;O3, e.g. PGD2) are not the chain
+            # released from the parent lipid and are left out. Nothing is added
+            # from reactions or inferred chains.
+            fa_names = self._ordered_union(
+                [name for name in measured_fa if self._plain_fa_chain(name)]
+            )
         else:
             fa_names = self._ordered_union(
                 extract_fa_from_reactions(dataset.reactions) if dataset.reactions else [],
@@ -559,9 +570,14 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             # inferred acyl chains.
             facoa_names = self._ordered_union(measured_facoa)
         else:
-            # No CoA in the dataset: generate a possible CoA pool from reaction
-            # compounds + inferred acyl chains, falling back to common defaults.
+            # No CoA in the dataset: generate a possible CoA pool. Measured FA
+            # come first: like legacy BioPAN (parse_data.r adds FACoA(x) for every
+            # measured FA(x)), each measured FA yields its acyl-CoA, so e.g. a
+            # measured FA 20:4 allows CoA 20:4 additions even when no
+            # full-structure lipid carries a 20:4 chain. Then reaction compounds
+            # + inferred acyl chains, falling back to common defaults.
             facoa_names = self._ordered_union(
+                self._facoa_from_measured_fa(measured_fa),
                 extract_facoa_from_reactions(dataset.reactions) if dataset.reactions else [],
                 infer_facoa_from_lipids(lipid_names, include_mono_acyl=infer_mono_acyl),
             ) or get_common_facoa_names()
@@ -581,6 +597,21 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             if reactant in measured_chains and product in measured_chains:
                 processed.update((reactant, product))
         return [name for name in measured_fa if chain_of(name) in processed]
+
+    @staticmethod
+    def _plain_fa_chain(name: Optional[str]) -> Optional[str]:
+        """Chain of an unmodified FA name (``FA 16:0`` / ``FA(16:0)`` -> ``16:0``);
+        None for modified FA such as ``FA 20:4;O3`` (oxylipins)."""
+        match = re.fullmatch(r"FA[ (](\d+:\d+)\)?", (name or "").strip())
+        return match.group(1) if match else None
+
+    @classmethod
+    def _facoa_from_measured_fa(cls, measured_fa: Sequence[str]) -> List[str]:
+        """One ``CoA x:y`` per measured FA, all of them (not only processed FA),
+        as legacy BioPAN does. Modified FA (``FA 20:4;O``) are skipped: legacy
+        named them ``FACoA(20:4;O)``, which never matched a plain acyl chain."""
+        chains = (cls._plain_fa_chain(name) for name in measured_fa)
+        return [f"CoA {chain}" for chain in chains if chain]
 
     @staticmethod
     def _ordered_union(*groups: Sequence[str]) -> List[str]:
