@@ -9,7 +9,7 @@ def _load_env_file() -> None:
 
 	Looks at ``$LIPIDMAPS_ENV_FILE`` if set, otherwise ``.env`` in the current
 	working directory. Existing environment variables always win, so a real
-	environment (e.g. the BioPAN server) is never overridden. ``.env`` is
+	environment (e.g. the production server) is never overridden. ``.env`` is
 	git-ignored; never commit tokens.
 	"""
 	path = Path(os.getenv("LIPIDMAPS_ENV_FILE", ".env"))
@@ -36,7 +36,7 @@ LMSD_REACTIONS_BASE_URL = os.getenv(
 	"LMSD_REACTIONS_BASE_URL", "https://dev.lipidmaps.org"
 )
 
-# Live UniProt gene lookups (BioPAN fallback when the reactions API has no
+# Live UniProt gene lookups (fallback when the reactions API has no
 # genes). Genes are display labels only, so keep these short: a slow or
 # unreachable UniProt must never hold up an analysis.
 def _env_float(name: str, default: float) -> float:

@@ -518,7 +518,7 @@ def get_extended_facoa_names() -> List[str]:
 # Lipid classes whose sum-composition residue is itself a single fatty acyl
 # chain. Datasets reported at sum level (e.g. 'LPI 18:0', 'CE 18:1') still carry
 # a usable acyl chain for these classes, so they can seed the FA / acyl-CoA
-# pools. This mirrors the legacy BioPAN R behaviour (parse_data.r), which
+# pools. This mirrors the legacy R behaviour (parse_data.r), which
 # derived FA/FaCoA acyl chains from lyso, CE and sphingolipid species.
 SINGLE_ACYL_HEADGROUPS = {
     "LPA", "LPC", "LPE", "LPG", "LPI", "LPS",  # lyso-glycerophospholipids
@@ -554,7 +554,7 @@ def infer_fa_from_lipids(lipid_names: List[str], include_mono_acyl: bool = True)
         lipid_names: List of lipid species names
         include_mono_acyl: When True (default) the single chain of sum-level
             mono-acyl species (source 2) is treated as a candidate FA. Set to
-            False to match legacy BioPAN, which does not let a lyso product seed
+            False to match legacy, which does not let a lyso product seed
             the FA pool that in turn validates its own release reaction (e.g. the
             LPS species in PS->LPS); this prevented over-matching of release
             pairs. See ``BioPANPathwayExporter._get_matching_inputs``.
@@ -606,6 +606,70 @@ def infer_facoa_from_lipids(lipid_names: List[str], include_mono_acyl: bool = Tr
     """
     fa_names = infer_fa_from_lipids(lipid_names, include_mono_acyl=include_mono_acyl)
     return [name.replace("FA ", "CoA ") for name in fa_names]
+
+
+# Classes whose acyl chains legacy uses to generate FA / FaCoA when the
+# dataset measures neither (parse_data.r; the legacy help text lists exactly
+# these). Ether forms (LPC O-, LPE P-) are separate classes and carry an alkyl
+# chain, so they are not included. Compared case-insensitively.
+FA_GENERATION_LYSO_CE_CLASSES = {"LPA", "LPC", "LPE", "LPI", "LPS", "LPG", "CE"}
+FA_GENERATION_SPHINGO_CLASSES = {"CER", "DHCER", "SM", "DHSM"}
+
+
+def generate_acyl_chains_from_lipids(lipid_names: List[str]) -> List[str]:
+    """Acyl chains used to generate FA / FaCoA when neither is measured.
+
+    Mirrors legacy (parse_data.r): only LPA, LPC, LPE, LPI, LPS, LPG, CE, Cer, dhCer,
+    SM and dhSM contribute, and nothing else (no reaction compounds, no other
+    classes, no common-FA fallback).
+
+    - Lyso / CE: their single acyl chain (``LPC 16:0``; the ``0:0`` of
+      ``LPC 16:0/0:0`` is ignored).
+    - Cer / dhCer / SM / dhSM with the sphingoid base written out
+      (``Cer 18:1;O2/12:0``): the N-acyl chain only, never the base.
+    - Cer / dhCer / SM / dhSM in legacy notation (``Cer(12:0)``, no ``;O``):
+      the number is the N-acyl chain, as in legacy. A sum composition that
+      includes the base (``Cer 34:1;O2``) gives no chain.
+
+    Returns chain notations (``"16:0"``) in first-seen order without duplicates.
+
+    Example:
+        >>> generate_acyl_chains_from_lipids(
+        ...     ["LPC 16:0", "Cer 18:1;O2/12:0", "SM 34:1;O2", "MG 18:1", "PC 16:0_18:1"])
+        ['16:0', '12:0']
+    """
+    parser = ChainParser()
+    seen = set()
+    chains: List[str] = []
+
+    for name in lipid_names:
+        species = parser.parse(name)
+        if not species or not species.chains:
+            continue
+        headgroup = species.headgroup.strip().upper()
+        real = [c for c in species.chains if c.carbons or c.double_bonds]
+        if not real:
+            continue
+
+        if headgroup in FA_GENERATION_LYSO_CE_CLASSES:
+            if len(real) != 1:
+                continue
+            chain = real[0]
+        elif headgroup in FA_GENERATION_SPHINGO_CLASSES:
+            if species.level == StructureLevel.FULL and len(real) >= 2:
+                chain = real[-1]  # N-acyl chain; real[0] is the sphingoid base
+            elif len(real) == 1 and ";O" not in name:
+                chain = real[0]  # legacy notation: Cer(16:0) = N-acyl 16:0
+            else:
+                continue
+        else:
+            continue
+
+        if chain.notation not in seen:
+            seen.add(chain.notation)
+            chains.append(chain.notation)
+
+    return chains
 
 
 # =============================================================================

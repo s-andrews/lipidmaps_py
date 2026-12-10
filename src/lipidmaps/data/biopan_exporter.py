@@ -23,7 +23,7 @@ def _ordered_unique_strings(values: List[Any]) -> List[str]:
 
 
 class BioPANExporter(LipidmapsBaseModel):
-    """Build and write the BioPAN JSON files consumed by the PHP frontend."""
+    """Build and write the JSON files consumed by the PHP frontend."""
 
     dataset: Optional[Any] = Field(default=None)
 

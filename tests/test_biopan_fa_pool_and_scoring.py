@@ -1,4 +1,4 @@
-"""Regression tests for BioPAN FA/CoA pool construction and ratio scoring.
+"""Regression tests for FA/CoA pool construction and ratio scoring.
 
 These lock in two behaviours:
 
@@ -6,7 +6,7 @@ These lock in two behaviours:
    and dataset-inferred species, so a sparse reaction-derived set (e.g. only
    FA 16:0) can no longer short-circuit the richer set inferred from the
    dataset's full-structure acyl chains. Mono-acyl (lyso) self-inference is
-   gated on the dataset having no measured FA/FaCoA, mirroring legacy BioPAN
+   gated on the dataset having no measured FA/FaCoA, mirroring legacy
    (parse_data.r): lyso/CE/sphingo chains seed the pool only when no fatty
    acids are measured. When FAs *are* measured, an LPS species must not seed
    the FA that then validates its own PS->LPS release (which would over-match
@@ -62,7 +62,7 @@ def _ps_lps_dataset() -> LipidDataset:
 
 
 def test_lyso_seeds_fa_pool_when_no_measured_fa():
-    """Legacy BioPAN synthesises an FA pool from lyso/CE/sphingo chains when the
+    """Legacy synthesises an FA pool from lyso/CE/sphingo chains when the
     dataset has no measured FA. _ps_lps_dataset carries no FA species, so the
     LPS chains DO seed the pool."""
     dataset = _ps_lps_dataset()
@@ -74,8 +74,27 @@ def test_lyso_seeds_fa_pool_when_no_measured_fa():
         assert seeded in fa_names, f"{seeded} should be seeded from LPS when no FA is measured"
 
 
+def test_nothing_measured_pools_come_only_from_listed_classes():
+    """With neither FA nor FaCoA measured, FA and CoA are generated from the
+    chains of LPA, LPC, LPE, LPI, LPS, LPG, CE, Cer, dhCer, SM and dhSM only:
+    not from reaction compounds (the FA 16:0 in _ps_lps_dataset's reactions),
+    not from other classes (MG, full-structure PC), and both pools use the
+    same chains."""
+    dataset = _ps_lps_dataset()
+    values = {s.sample_name: 1.0 for s in dataset.samples}
+    for name in ("MG 14:0", "PC 15:0_17:0", "Cer 18:1;O2/12:0"):
+        dataset.lipids.append(QuantifiedLipid(input_name=name, values=values))
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    _, fa_names, facoa_names = exporter._get_matching_inputs(dataset)
+
+    expected = ["18:0", "18:1", "20:4", "22:6", "12:0"]
+    assert fa_names == [f"FA {c}" for c in expected]
+    assert facoa_names == [f"CoA {c}" for c in expected]
+
+
 def test_lyso_excluded_from_fa_pool_when_fa_measured():
-    """Once any FA is measured, legacy BioPAN stops synthesising from lyso
+    """Once any FA is measured, legacy stops synthesising from lyso
     chains, so an LPS product no longer seeds the FA that validates its own
     release. The measured, processed FA stay; the lyso-only chains drop out."""
     dataset = _ps_lps_dataset()
@@ -141,8 +160,9 @@ def test_full_structure_chains_not_pooled_when_fa_measured():
 
 
 def test_measured_fa_seed_facoa_pool_when_no_facoa_measured():
-    """Legacy adds FACoA(x) for every measured FA(x) when no FACoA is measured.
-    Every measured FA (processed or not) yields its CoA; modified FA do not."""
+    """Legacy adds FACoA(x) for every measured FA(x) when no FACoA is measured,
+    and nothing else. Every measured FA (processed or not) yields its CoA;
+    modified FA do not; chains of full-structure lipids are not added."""
     samples = [SampleMetadata(sample_name="s1", group="g")]
     lipids = [
         QuantifiedLipid(input_name="PC 16:0_18:1", values={"s1": 1.0}),
@@ -155,9 +175,7 @@ def test_measured_fa_seed_facoa_pool_when_no_facoa_measured():
 
     _, _, facoa_names = exporter._get_matching_inputs(dataset)
 
-    assert facoa_names[:2] == ["CoA 20:4", "CoA 22:6"]  # from measured FA, first
-    assert {"CoA 16:0", "CoA 18:1"} <= set(facoa_names)  # full-structure chains kept
-    assert not any(";" in name for name in facoa_names)
+    assert facoa_names == ["CoA 20:4", "CoA 22:6"]  # measured FA only
 
 
 def test_measured_fa_replace_common_facoa_fallback():
@@ -177,8 +195,57 @@ def test_measured_fa_replace_common_facoa_fallback():
     assert facoa_names == ["CoA 18:0", "CoA 18:1"]
 
 
+def _measured_fa_and_facoa_dataset() -> LipidDataset:
+    samples = [SampleMetadata(sample_name="s1", group="g")]
+    lipids = [
+        QuantifiedLipid(input_name="PC 16:0_18:1", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA(16:0)", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA(18:1)", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FA 20:4;O", values={"s1": 1.0}),
+        QuantifiedLipid(input_name="FaCoA(18:1)", values={"s1": 1.0}),
+    ]
+    return LipidDataset(samples=samples, lipids=lipids)
+
+
+def test_measured_facoa_used_alone_by_default():
+    """With measured FaCoA the CoA pool is exactly the measured CoA."""
+    dataset = _measured_fa_and_facoa_dataset()
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    _, _, facoa_names = exporter._get_matching_inputs(dataset)
+
+    assert facoa_names == ["FaCoA(18:1)"]
+
+
+def test_facoa_from_measured_fa_extends_measured_facoa_pool():
+    """facoa_from_measured_fa adds one CoA per measured plain FA on top of the
+    measured CoA; no chain-parsed CoA (PC 16:0_18:1) and no oxidised FA."""
+    dataset = _measured_fa_and_facoa_dataset()
+    exporter = BioPANPathwayExporter(dataset=dataset, facoa_from_measured_fa=True)
+
+    _, _, facoa_names = exporter._get_matching_inputs(dataset)
+
+    assert facoa_names == ["FaCoA(18:1)", "CoA 16:0", "CoA 18:1"]
+
+
+def test_facoa_from_measured_fa_uses_separate_match_set_cache(tmp_path):
+    output_dir = tmp_path / "biopan"
+    default = BioPANPathwayExporter()._match_set_cache_path(output_dir).name
+    extended = BioPANPathwayExporter(facoa_from_measured_fa=True)._match_set_cache_path(output_dir).name
+    both = BioPANPathwayExporter(
+        facoa_from_measured_fa=True, legacy_substrate_consumption=True
+    )._match_set_cache_path(output_dir).name
+
+    assert len({default, extended, both}) == 3
+
+
 def test_release_reaction_scores_full_matched_species_set():
     dataset = _ps_lps_dataset()
+    # Every PS -> LPS pair here releases FA 16:0. With nothing measured, FA are
+    # generated from lyso/CE/sphingo chains only, so a lyso 16:0 supplies it
+    # (LPC is not part of PS -> LPS).
+    values = {s.sample_name: 1.0 for s in dataset.samples}
+    dataset.lipids.append(QuantifiedLipid(input_name="LPC(16:0)", values=values))
     exporter = BioPANPathwayExporter(
         dataset=dataset,
         class_reactions=[ClassReaction(reactant_class="PS", product_class="LPS", compound_require=CompoundRequirement.FA)],
@@ -318,7 +385,7 @@ def test_build_reaction_match_set_uses_row_order_in_legacy_mode(monkeypatch):
 def test_legacy_substrate_consumption_skips_cardiolipin_and_same_structure():
     """Legacy only consumes in get_reaction_fa_coa (FA release / FACoA addition).
     PG -> CL stays all-to-all and same-structure reactions keep every pair; a
-    greedy pass there collapsed PG -> CL to a single PG (BioPAN_recon.csv run:
+    greedy pass there collapsed PG -> CL to a single PG (on a real dataset:
     z 1.877 vs legacy -0.137)."""
     from lipidmaps.data.models.species_reaction import (
         PathwayReactionSet,

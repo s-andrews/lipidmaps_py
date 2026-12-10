@@ -75,6 +75,7 @@ from .utils.chain_parser import (
     get_extended_facoa_names,
     infer_fa_from_lipids,
     infer_facoa_from_lipids,
+    generate_acyl_chains_from_lipids,
 )
 
 __all__ = [
@@ -120,4 +121,5 @@ __all__ = [
     "get_extended_facoa_names",
     "infer_fa_from_lipids",
     "infer_facoa_from_lipids",
+    "generate_acyl_chains_from_lipids",
 ]

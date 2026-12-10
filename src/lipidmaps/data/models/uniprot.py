@@ -31,7 +31,7 @@ class UniProtRheaClient(LipidmapsBaseModel):
 
     base_url: str = Field(default="https://rest.uniprot.org/uniprotkb/search")
     # Short limits (see config): genes are labels only, so a slow UniProt must not
-    # hold up a BioPAN run. Override with LIPIDMAPS_UNIPROT_* environment variables.
+    # hold up a pathway run. Override with LIPIDMAPS_UNIPROT_* environment variables.
     connect_timeout: float = Field(default_factory=lambda: UNIPROT_CONNECT_TIMEOUT, gt=0, le=300)
     read_timeout: float = Field(default_factory=lambda: UNIPROT_READ_TIMEOUT, gt=0, le=300)
     # Retries on 429/5xx responses. 0 = fail at once instead of backing off.

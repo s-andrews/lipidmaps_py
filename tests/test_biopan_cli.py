@@ -46,7 +46,7 @@ def test_apply_group_overrides_updates_exported_groups():
 
 
 def test_resolve_groups_defaults_match_legacy_order():
-    # Legacy BioPAN / frontend default: control = first group, condition of
+    # Legacy / frontend default: control = first group, condition of
     # interest (disease) = second group.
     manager = DataManager()
     manager.dataset = LipidDataset(

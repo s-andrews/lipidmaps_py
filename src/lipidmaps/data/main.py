@@ -208,7 +208,7 @@ def test_species_matching(dataset) -> None:
     facoa_from_names = [name for name in lipid_names
                         if name.startswith("CoA ") or name.startswith("FACoA") or name.startswith("FaCoA")]
     # Gate mono-acyl (lyso) self-inference on the dataset having no measured
-    # FA/FaCoA, mirroring legacy BioPAN (parse_data.r): lyso/CE/sphingo chains
+    # FA/FaCoA, mirroring legacy (parse_data.r): lyso/CE/sphingo chains
     # only seed the pool when the input carries no fatty acids of its own, so a
     # lyso product (e.g. LPS in PS->LPS) does not validate its own release.
     infer_mono_acyl = not (fa_from_names or facoa_from_names)

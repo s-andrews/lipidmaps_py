@@ -1,13 +1,13 @@
-"""LIPID MAPS category for each BioPAN lipid class.
+"""LIPID MAPS category for each pathway lipid class.
 
-BioPAN's class and species filter trees group lipid classes under a top-level
+The class and species filter trees group lipid classes under a top-level
 heading. The legacy implementation read that heading from the PostgreSQL
 ``biopan_reaction.class`` column (``R/lib.r::get_lp_classification``), which held
-BioPAN's own pathway groupings -- "Glycerolipids and Glycerophospholipids",
+the legacy tool's own pathway groupings -- "Glycerolipids and Glycerophospholipids",
 "Ether lipids", "Cholesterol biosynthesis", "TCA cycle" and so on.
 
 This module replaces that with the LIPID MAPS classification proper -- the eight
-categories of ``lm_main.core`` -- with two headings kept from BioPAN's own scheme:
+categories of ``lm_main.core`` -- with two headings kept from the legacy scheme:
 the glycerolipids and glycerophospholipids are shown together, and ether lipids are
 shown separately. It is shipped statically, like
 :mod:`lipidmaps.data.utils.fa_reactions`, so the exporter keeps its independence
@@ -24,7 +24,7 @@ chemical intuition suggests:
   ``FPP``, ``SQ``) *are* Prenol Lipids.
 * Ether and plasmalogen classes (``O-PC``, ``P-PE``, ``O-DG``, ...) are broken out
   under "Ether lipids". LIPID MAPS itself files them under Glycerophospholipids and
-  Glycerolipids -- there is no ``core`` for them -- but BioPAN has always shown them
+  Glycerolipids -- there is no ``core`` for them -- but the legacy tool has always shown them
   as their own heading, and that is more useful here than burying them among the
   diacyl classes.
 * LIPID MAPS cores 2 and 3 are shown together as "Glycerolipids and
@@ -34,7 +34,7 @@ chemical intuition suggests:
 
 To regenerate from the source database::
 
-    -- the class names BioPAN uses
+    -- the class names the legacy tool uses
     SELECT DISTINCT trim(unnest(string_to_array(reaction, ','))) AS lp
       FROM biopan_reaction WHERE type = 'lipid';
 
@@ -58,7 +58,7 @@ CORE_CATEGORIES: Dict[int, str] = {
     8: "Polyketides",
 }
 
-# Headings kept from BioPAN's scheme rather than taken straight from lm_main.core:
+# Headings kept from the legacy scheme rather than taken straight from lm_main.core:
 # cores 2 and 3 shown together, and ether/plasmalogen classes broken out.
 GLYCERO_LIPIDS = "Glycerolipids and Glycerophospholipids"
 ETHER_LIPIDS = "Ether lipids"
@@ -121,7 +121,7 @@ LIPID_CATEGORY: Dict[str, str] = {
 
     # --- Ether lipids ------------------------------------------------------
     # alkyl (O-) and plasmalogen (P-) forms; LIPID MAPS files these under
-    # Glycerophospholipids and Glycerolipids, BioPAN shows them separately.
+    # Glycerophospholipids and Glycerolipids, the legacy tool shows them separately.
     "O-PC": ETHER_LIPIDS,
     "O-PE": ETHER_LIPIDS,
     "O-LPA": ETHER_LIPIDS,
@@ -191,7 +191,7 @@ _LOOKUP: Dict[str, str] = {key.lower(): value for key, value in LIPID_CATEGORY.i
 
 
 def category_for(class_name: str) -> str:
-    """LIPID MAPS category for a BioPAN lipid class.
+    """LIPID MAPS category for a pathway lipid class.
 
     Falls back to :data:`UNCLASSIFIED` so a class added to the reaction network
     without a mapping still appears in the tree instead of disappearing.

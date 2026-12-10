@@ -1,4 +1,4 @@
-"""Local curated pathway definitions for BioPAN exports."""
+"""Local curated pathway definitions for pathway exports."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class CuratedPathwayStep(LipidmapsBaseModel):
 
 
 class CuratedPathwayDefinition(LipidmapsBaseModel):
-    """Ordered curated pathway definition used for BioPAN pathway export."""
+    """Ordered curated pathway definition used for pathway export."""
 
     pathway_id: str = Field(...)
     pathway_name: str = Field(...)
@@ -47,7 +47,7 @@ class CuratedPathwayCatalog(LipidmapsBaseModel):
 
 @lru_cache(maxsize=1)
 def load_curated_biopan_pathways() -> List[CuratedPathwayDefinition]:
-    """Load packaged curated pathway definitions for BioPAN exports."""
+    """Load packaged curated pathway definitions for pathway exports."""
 
     config_dir = resources.files("lipidmaps.data.config")
     with config_dir.joinpath("biopan_pathways.json").open("r", encoding="utf-8") as handle:

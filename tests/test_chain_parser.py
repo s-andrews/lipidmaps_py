@@ -1,4 +1,8 @@
-from lipidmaps.data.utils.chain_parser import infer_fa_from_lipids, parse_lipid
+from lipidmaps.data.utils.chain_parser import (
+    generate_acyl_chains_from_lipids,
+    infer_fa_from_lipids,
+    parse_lipid,
+)
 
 
 def test_parse_plasmalogen_pc_headgroup_from_inline_name():
@@ -52,3 +56,34 @@ def test_wrapped_sum_composition_unchanged():
     parsed = parse_lipid("PC(34:1)")
     assert parsed.headgroup == "PC"
     assert (parsed.total_carbons, parsed.total_double_bonds) == (34, 1)
+
+
+def test_generate_acyl_chains_uses_only_listed_classes():
+    """Only LPA, LPC, LPE, LPI, LPS, LPG, CE, Cer, dhCer, SM and dhSM give chains."""
+    names = [
+        "LPA 16:0", "LPC 18:1", "LPE 20:4", "LPI 18:0", "LPS 22:6", "LPG 16:1",
+        "CE 18:2",
+        "MG 14:0",            # not listed
+        "PC 15:0_17:0",       # full structure, not listed
+        "LPC O-24:0",         # ether lyso, separate class
+        "HexCer 18:1;O2/23:0",  # not listed
+    ]
+    assert generate_acyl_chains_from_lipids(names) == [
+        "16:0", "18:1", "20:4", "18:0", "22:6", "16:1", "18:2",
+    ]
+
+
+def test_generate_acyl_chains_takes_sphingolipid_n_acyl_chain():
+    names = [
+        "Cer 18:1;O2/12:0",   # N-acyl 12:0, base 18:1 skipped
+        "SM 18:1;O2/26:2",
+        "Cer 18:0;O2/24:0",   # dihydro form, annotated
+        "Cer(14:1)",          # legacy notation: N-acyl chain
+        "dhCer(25:0)",
+        "dhSM(21:0)",
+        "SM 34:1;O2",         # sum includes the base: no chain
+        "LPC 19:0/0:0",       # 0:0 placeholder ignored
+    ]
+    assert generate_acyl_chains_from_lipids(names) == [
+        "12:0", "26:2", "24:0", "14:1", "25:0", "21:0", "19:0",
+    ]

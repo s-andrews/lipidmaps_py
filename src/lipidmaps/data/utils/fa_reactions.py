@@ -1,14 +1,14 @@
-"""Fatty-acid reaction network for BioPAN pathway analysis.
+"""Fatty-acid reaction network for pathway analysis.
 
 This is the curated FA-to-FA conversion network (elongation / desaturation)
-that the legacy BioPAN served from the PostgreSQL ``biopan_reaction`` table
+that the legacy tool served from the PostgreSQL ``biopan_reaction`` table
 (rows where ``type = 'fa'``). It is shipped statically here so the new
 ``lipidmaps_py`` exporter can build the "Fatty acid" pathway view without a
 dependency on that database.
 
 Each entry is a single-step FA conversion ``reactant -> product`` with the
 enzyme gene symbols associated with the step. ``sub_class`` is the reaction kind
-shown in BioPAN ("Elongation" or "Desaturation").
+shown in the pathway view ("Elongation" or "Desaturation").
 
 To regenerate from the source database:
 

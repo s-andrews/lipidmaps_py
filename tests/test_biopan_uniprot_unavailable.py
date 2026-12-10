@@ -1,4 +1,4 @@
-"""An unreachable UniProt must not abort a BioPAN run (genes are labels only)."""
+"""An unreachable UniProt must not abort a pathway run (genes are labels only)."""
 
 import requests
 

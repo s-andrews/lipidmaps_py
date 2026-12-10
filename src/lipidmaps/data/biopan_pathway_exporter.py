@@ -19,11 +19,9 @@ from .models.sample import LipidDataset, QuantifiedLipid
 from .models.species_reaction import ClassReaction, CompoundRequirement, PathwayReactionSet, ReactionMatchResult, ReactionType, SpeciesReactionPair
 from .models.uniprot import UniProtRheaClient
 from .utils.chain_parser import (
-    extract_facoa_from_reactions,
     extract_fa_from_reactions,
-    get_common_facoa_names,
+    generate_acyl_chains_from_lipids,
     get_common_fa_names,
-    infer_facoa_from_lipids,
     infer_fa_from_lipids,
     parse_lipid,
 )
@@ -36,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 class BioPANPathwayExporter(LipidmapsBaseModel):
-    """Build BioPAN reaction graph, table, and edge-detail assets from a dataset."""
+    """Build reaction graph, table, and edge-detail assets from a dataset."""
 
     COMPARISON_BUNDLE_NAME: ClassVar[str] = "comparison_bundle.json"
     EDGE_DETAILS_BUNDLE_NAME: ClassVar[str] = "edge_details_bundle.json"
@@ -60,7 +58,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
     # backbone edge (Cer->SM, dhCer->dhSM) can be derived from them.
     SPHINGO_BACKBONE_CLASSES: ClassVar[frozenset] = frozenset({"Cer", "dhCer", "SM", "dhSM"})
-    # Reaction types legacy BioPAN pairs with greedy substrate consumption
+    # Reaction types legacy pairs with greedy substrate consumption
     # (get_reaction_fa_coa); used by --legacy-substrate-consumption.
     LEGACY_CONSUMED_REACTION_TYPES: ClassVar[frozenset] = frozenset({
         ReactionType.FA_RELEASE,
@@ -69,7 +67,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
 
     dataset: Optional[Any] = Field(default=None)
     class_reactions: Optional[List[Any]] = Field(default=None)
-    # When True, reproduce the legacy BioPAN greedy substrate-consumption
+    # When True, reproduce the legacy greedy substrate-consumption
     # (get_reaction_fa_coa in lib_parse_data.r) for both FA-release and
     # FaCoA-addition reactions: for each sum-composition class reaction each
     # product is assigned to a single reactant (reactants walked in input-file
@@ -77,6 +75,13 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # dropped.
     # Off by default: no reaction is consumed and every connected pair is kept.
     legacy_substrate_consumption: bool = Field(default=False)
+    # When True and the dataset has measured FaCoA, the acyl-CoA pool is the
+    # measured CoA *plus* one CoA per measured (unmodified) FA, so every FA a
+    # lipase can release can also be added back by an acyltransferase (DG <-> TG,
+    # LPC <-> PC become symmetric). Chain-parsed / reaction-derived CoA are not
+    # added. With no measured FaCoA the pool already includes the FA-derived CoA,
+    # so the flag changes nothing there.
+    facoa_from_measured_fa: bool = Field(default=False)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
@@ -489,7 +494,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
 
             # Multi-substrate reactions such as sphingomyelin synthase
             # ('PC; Ceramide -> 1,2-DG; Sphingomyelin') are skipped by the 1:1
-            # rule above, so the sphingolipid backbone edge BioPAN tracks
+            # rule above, so the sphingolipid backbone edge the pathway view tracks
             # (Cer->SM, dhCer->dhSM) is otherwise lost. The sphingoid base and
             # N-acyl chain pass through unchanged, so derive that same-structure
             # backbone edge. Fire only with exactly one sphingolipid on each side
@@ -534,16 +539,20 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         measured_facoa = _measured(("CoA ", "FACoA", "FaCoA"))
 
         # Mono-acyl (lyso) self-inference is gated on the dataset having no
-        # measured FA/FaCoA species, mirroring legacy BioPAN (parse_data.r):
+        # measured FA/FaCoA species, mirroring legacy (parse_data.r):
         # it only synthesises an FA/FaCoA pool from lyso/CE/sphingo acyl chains
         # when the input carries no fatty acids of its own. When FAs *are*
         # measured, a lyso product (e.g. LPS in PS->LPS) must not seed the FA
         # pool that then validates its own release reaction, which would
         # over-match release pairs and inflate the subclass z-score.
         infer_mono_acyl = not (measured_fa or measured_facoa)
+        # Neither measured: like legacy (parse_data.r), FA and FaCoA are generated from
+        # the acyl chains of LPA, LPC, LPE, LPI, LPS, LPG, CE, Cer, dhCer, SM and
+        # dhSM only, the same chains for both pools.
+        generated_chains = generate_acyl_chains_from_lipids(lipid_names) if infer_mono_acyl else []
 
         if measured_fa and self.legacy_substrate_consumption:
-            # Legacy mode: like legacy BioPAN (fa_acyl from fa_processed_gr in
+            # Legacy mode: like legacy (fa_acyl from fa_processed_gr in
             # parse_data.r), only *processed* measured FA may be released, i.e.
             # those linked to another measured FA by an elongation/desaturation
             # step. FA with no step in the network (14:0, 22:6) are never released.
@@ -558,29 +567,42 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             fa_names = self._ordered_union(
                 [name for name in measured_fa if self._plain_fa_chain(name)]
             )
+        elif infer_mono_acyl:
+            # Neither FA nor FaCoA measured: FA generated from the listed classes
+            # only. Nothing from reactions, other classes or a common-FA list.
+            fa_names = [f"FA {chain}" for chain in generated_chains]
         else:
+            # FaCoA measured but no FA.
             fa_names = self._ordered_union(
                 extract_fa_from_reactions(dataset.reactions) if dataset.reactions else [],
                 infer_fa_from_lipids(lipid_names, include_mono_acyl=infer_mono_acyl),
             ) or get_common_fa_names()
 
-        if measured_facoa:
+        if measured_facoa and self.facoa_from_measured_fa:
+            # Measured CoA plus the CoA of every measured FA; still nothing from
+            # reactions or inferred acyl chains.
+            facoa_names = self._ordered_union(
+                measured_facoa,
+                self._facoa_from_measured_fa(measured_fa),
+            )
+        elif measured_facoa:
             # CoA species are explicitly present in the dataset: use exactly
             # those, and do not auto-generate additional CoA from reactions or
             # inferred acyl chains.
             facoa_names = self._ordered_union(measured_facoa)
+        elif measured_fa:
+            # FA measured, no CoA: like legacy (parse_data.r adds
+            # FACoA(x) for every measured FA(x) and nothing else), the CoA pool
+            # is exactly the CoA of each measured FA. Nothing comes from
+            # reactions or inferred acyl chains, mirroring the FA pool above. Inferred
+            # chains (e.g. the N-acyl 12:0 of Cer 18:1;O2/12:0) would otherwise
+            # give a CoA with no matching FA, so DG -> TG would form without
+            # its TG -> DG reverse.
+            facoa_names = self._facoa_from_measured_fa(measured_fa)
         else:
-            # No CoA in the dataset: generate a possible CoA pool. Measured FA
-            # come first: like legacy BioPAN (parse_data.r adds FACoA(x) for every
-            # measured FA(x)), each measured FA yields its acyl-CoA, so e.g. a
-            # measured FA 20:4 allows CoA 20:4 additions even when no
-            # full-structure lipid carries a 20:4 chain. Then reaction compounds
-            # + inferred acyl chains, falling back to common defaults.
-            facoa_names = self._ordered_union(
-                self._facoa_from_measured_fa(measured_fa),
-                extract_facoa_from_reactions(dataset.reactions) if dataset.reactions else [],
-                infer_facoa_from_lipids(lipid_names, include_mono_acyl=infer_mono_acyl),
-            ) or get_common_facoa_names()
+            # Neither FA nor CoA measured: the CoA of each generated chain, the
+            # same chains as the FA pool (legacy adds FA(x) and FaCoA(x) together).
+            facoa_names = [f"CoA {chain}" for chain in generated_chains]
 
         return lipid_names, fa_names, facoa_names
 
@@ -608,7 +630,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     @classmethod
     def _facoa_from_measured_fa(cls, measured_fa: Sequence[str]) -> List[str]:
         """One ``CoA x:y`` per measured FA, all of them (not only processed FA),
-        as legacy BioPAN does. Modified FA (``FA 20:4;O``) are skipped: legacy
+        as legacy does. Modified FA (``FA 20:4;O``) are skipped: legacy
         named them ``FACoA(20:4;O)``, which never matched a plain acyl chain."""
         chains = (cls._plain_fa_chain(name) for name in measured_fa)
         return [f"CoA {chain}" for chain in chains if chain]
@@ -657,7 +679,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     def _dataset_order_key(self, dataset: LipidDataset):
         """Sort key placing species in the order they appear in the input file.
 
-        Legacy BioPAN walks reactants in input-row order when it consumes
+        Legacy walks reactants in input-row order when it consumes
         products: r_match is the input file's first column filtered by class
         (parse_data.r / get_group_reaction_list), never sorted. When reactant and
         product levels differ, legacy collapses full names to sum composition and
@@ -706,7 +728,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         reaction_types: Optional[frozenset] = None,
         order_key: Optional[Any] = None,
     ) -> None:
-        """Greedy one-pass substrate consumption matching legacy BioPAN.
+        """Greedy one-pass substrate consumption matching legacy.
 
         Mirrors get_reaction_fa_coa (lib_parse_data.r): per class reaction, walk
         the reactants in order (input-row order via `_dataset_order_key` when
@@ -777,9 +799,12 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # touched by _cleanup_generated_json_files (which only globs biopan/*.json).
         # The cached pairs differ between legacy and default pairing, so keep them
         # under separate file names to avoid cross-contamination within a session.
+        # The FA-derived CoA pool likewise gets its own file.
         name = self.MATCH_SET_CACHE_NAME
         if self.legacy_substrate_consumption:
             name = name.replace(".json", "_legacy.json")
+        if self.facoa_from_measured_fa:
+            name = name.replace(".json", "_facoa_from_fa.json")
         return output_dir.parent / "config" / name
 
     def _load_or_build_match_set(
@@ -914,7 +939,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     ) -> Optional[Tuple[List[float], List[float]]]:
         """Build the disease/control ratio vectors fed to the t-test.
 
-        Mirrors the legacy R BioPAN rules (lib_pathway_analysis.r,
+        Mirrors the legacy R rules (lib_pathway_analysis.r,
         ``get_lipid_pathway_zscore`` / ``extract_zscore``):
 
         1. If *any* per-sample product or reactant sum is missing (None / NaN /
@@ -1138,7 +1163,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         Mirrors `_compute_ratio_zscore` step for step so the per-sample product
         and reactant sums, the per-sample ratios, the cleaned vectors actually
         fed to the t-test, and the resulting t-statistic / p-value / z-score can
-        all be diffed against the legacy R BioPAN output for the same reaction.
+        all be diffed against the legacy R output for the same reaction.
         """
         reactant_names = sorted(set(reactant_names))
         product_names = sorted(set(product_names))
@@ -1224,7 +1249,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     ) -> Dict[str, Any]:
         """Dump the inputs and intermediate values behind one reaction z-score.
 
-        Use this to diff dev against the legacy R BioPAN tool for a single
+        Use this to diff dev against the legacy R tool for a single
         reaction (e.g. ``diagnose_reaction("PS,LPS", disease, control)``).
 
         At ``level='class'`` the diagnostic mirrors `_score_result` (sums every
@@ -1675,7 +1700,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         resolved_result_set = result_set or self.build_reaction_match_set(resolved_dataset)[0]
 
         # Top level of the filter tree is the LIPID MAPS category, as it was when
-        # BioPAN read biopan_reaction.class; see lipidmaps.data.utils.lipid_categories.
+        # the legacy tool read biopan_reaction.class; see lipidmaps.data.utils.lipid_categories.
         by_category: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
         def bucket(class_name: str) -> Dict[str, Any]:
@@ -1852,7 +1877,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         return {"nodes": list(node_map.values()), "edges": edges}
 
     # ------------------------------------------------------------------ #
-    # Fatty-acid pathway view (ported from legacy BioPAN type='fa')        #
+    # Fatty-acid pathway view (ported from legacy type='fa')        #
     #                                                                      #
     # The FA view is an independent FA->FA conversion network (elongation /#
     # desaturation, see fa_reactions.py). It reuses the same per-sample     #
@@ -2489,6 +2514,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             "threshold": threshold,
             "paired": paired,
             "legacy": bool(self.legacy_substrate_consumption),
+            "facoa_from_measured_fa": bool(self.facoa_from_measured_fa),
         }
 
         # The frontend fires graph and table reads concurrently, so multiple
@@ -2653,6 +2679,7 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                         "threshold": threshold,
                         "paired": paired,
                         "legacy": bool(self.legacy_substrate_consumption),
+                        "facoa_from_measured_fa": bool(self.facoa_from_measured_fa),
                     },
                     "payloads": comparison_payloads,
                 },

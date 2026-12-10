@@ -70,6 +70,7 @@ class DataManager(LipidmapsBaseModel):
     fetch_reactions: bool = Field(default=True, description="Whether to fetch reactions by LM ID after processing CSV")
     taxonomy_group: Optional[str] = Field(default="all", description="Taxonomy group filter for reaction fetching (e.g. 'bacteria', 'mammalia', 'all')")
     legacy_substrate_consumption: bool = Field(default=False, description="Reproduce the legacy BioPAN greedy substrate-consumption pairing (drops reactants whose products were claimed by an earlier reactant) so pathway z-scores match the old tool. Default off keeps deterministic many-to-many pairing.")
+    facoa_from_measured_fa: bool = Field(default=False, description="When the dataset has measured FaCoA, extend the acyl-CoA pool with one CoA per measured FA (measured CoA ∪ CoA from measured FA), so acyl-CoA addition mirrors FA release (e.g. DG -> TG vs TG -> DG).")
     transpose_file: bool = Field(
         default=False,
         description="If True, transpose the input CSV before ingestion (useful when lipids are columns and samples are rows)."
@@ -362,7 +363,7 @@ class DataManager(LipidmapsBaseModel):
     ) -> Tuple[List[QuantifiedLipid], Dict[str, List[str]]]:
         """Merge rows that are the same lipid, summing their values per sample.
 
-        Mirrors legacy BioPAN (parse_data.r), which adds up duplicated lipids, but
+        Mirrors legacy (parse_data.r), which adds up duplicated lipids, but
         also catches different spellings of the same name. The first row's input
         name is kept. RefMet names are deliberately not used as the identity: it
         maps distinct lipids to one name (dhCer(16:0) and Cer(16:0) both become
@@ -793,6 +794,7 @@ class DataManager(LipidmapsBaseModel):
         return BioPANPathwayExporter(
             dataset=dataset or self.dataset,
             legacy_substrate_consumption=self.legacy_substrate_consumption,
+            facoa_from_measured_fa=self.facoa_from_measured_fa,
         )
 
     def build_biopan_summary(
@@ -800,7 +802,7 @@ class DataManager(LipidmapsBaseModel):
         dataset: Optional[LipidDataset] = None,
         lipidlynxx: str = "no",
     ) -> Dict[str, Any]:
-        """Build the subset of BioPAN summary data needed by the PHP frontend."""
+        """Build the subset of summary data needed by the PHP frontend."""
         return self.get_biopan_exporter(dataset).build_summary(lipidlynxx=lipidlynxx)
 
     def build_biopan_msg1(
@@ -808,11 +810,11 @@ class DataManager(LipidmapsBaseModel):
         dataset: Optional[LipidDataset] = None,
         lipidlynxx_error: bool = False,
     ) -> Dict[str, Any]:
-        """Build BioPAN parse-stage status data used by the summary page."""
+        """Build parse-stage status data used by the summary page."""
         return self.get_biopan_exporter(dataset).build_msg1(lipidlynxx_error=lipidlynxx_error)
 
     def build_biopan_msg2(self, dataset: Optional[LipidDataset] = None) -> Dict[str, Any]:
-        """Build BioPAN processing-stage status data used by the pathway page."""
+        """Build processing-stage status data used by the pathway page."""
         return self.get_biopan_exporter(dataset).build_msg2()
 
     def export_biopan_display_files(
@@ -825,7 +827,7 @@ class DataManager(LipidmapsBaseModel):
         include_summary: bool = True,
         include_msg2: bool = True,
     ) -> Dict[str, str]:
-        """Write BioPAN display JSON files into a session directory or its biopan subdir."""
+        """Write display JSON files into a session directory or its biopan subdir."""
         written_files = self.get_biopan_exporter(dataset).export_display_files(
             output_path=output_path,
             lipidlynxx=lipidlynxx,

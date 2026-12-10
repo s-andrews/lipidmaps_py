@@ -82,6 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-fetch-reactions", dest="fetch_reactions", action="store_false", help="Disable reaction fetching")
     parser.add_argument("--paired", action="store_true", help="Mark pathway calculation as paired")
     parser.add_argument("--legacy-substrate-consumption", action="store_true", help="Reproduce legacy BioPAN greedy substrate-consumption pairing (matches old-tool z-scores)")
+    parser.add_argument("--facoa-from-measured-fa", action="store_true", help="With measured FaCoA, also add one CoA per measured FA to the acyl-CoA pool (makes acyl-CoA addition mirror FA release, e.g. DG <-> TG)")
     parser.add_argument("--threshold", type=float, default=0.05, help="Threshold used for highlighted and ranked BioPAN outputs")
     parser.add_argument("--disease-group", help="Condition of interest for reaction asset export")
     parser.add_argument("--control-group", help="Control condition for reaction asset export")
@@ -141,7 +142,7 @@ def _resolve_groups(manager: DataManager, disease_group: str | None, control_gro
     if len(groups) < 2:
         raise ValueError("At least two sample groups are required to export BioPAN reaction assets")
 
-    # Default order matches the legacy BioPAN tool and the frontend dropdown
+    # Default order matches the legacy tool and the frontend dropdown
     # defaults (graph.js): control = first group, condition of interest
     # (disease) = second group.
     return disease_group or groups[1], control_group or groups[0]
@@ -149,7 +150,7 @@ def _resolve_groups(manager: DataManager, disease_group: str | None, control_gro
 
 @dataclass
 class RunParams:
-    """A single BioPAN export request. Mirrors the CLI arguments so that the CLI
+    """A single export request. Mirrors the CLI arguments so that the CLI
     and the warm service (`biopan_service`) drive the exact same code path."""
 
     session_dir: Path
@@ -162,6 +163,7 @@ class RunParams:
     fetch_reactions: bool = True
     paired: bool = False
     legacy_substrate_consumption: bool = False
+    facoa_from_measured_fa: bool = False
     threshold: float = 0.05
     disease_group: Optional[str] = None
     control_group: Optional[str] = None
@@ -187,6 +189,7 @@ class RunParams:
             fetch_reactions=args.fetch_reactions,
             paired=args.paired,
             legacy_substrate_consumption=args.legacy_substrate_consumption,
+            facoa_from_measured_fa=args.facoa_from_measured_fa,
             threshold=args.threshold,
             disease_group=args.disease_group,
             control_group=args.control_group,
@@ -219,7 +222,7 @@ def run_session(
     dataset: Optional[LipidDataset] = None,
     exporter: Optional[BioPANPathwayExporter] = None,
 ) -> RunResult:
-    """Run one BioPAN export request.
+    """Run one export request.
 
     This is the shared core for both the CLI (`main`) and the warm service. A
     warm caller may inject an already-loaded ``dataset`` and ``exporter`` (whose
@@ -243,6 +246,7 @@ def run_session(
         fetch_reactions=params.fetch_reactions,
         taxonomy_group=params.taxonomy_group,
         legacy_substrate_consumption=params.legacy_substrate_consumption,
+        facoa_from_measured_fa=params.facoa_from_measured_fa,
     )
 
     reprocessed = False
@@ -264,11 +268,13 @@ def run_session(
         exporter = None
 
     manager.dataset = dataset
-    # A warm exporter built with a different legacy-pairing setting must not be
-    # reused, or a toggled comparison would serve stale (other-mode) z-scores.
-    if exporter is not None and getattr(
-        exporter, "legacy_substrate_consumption", False
-    ) != params.legacy_substrate_consumption:
+    # A warm exporter built with a different pairing setting (legacy consumption
+    # or CoA pool) must not be reused, or a toggled comparison would serve stale
+    # (other-mode) pairs and z-scores.
+    if exporter is not None and (
+        getattr(exporter, "legacy_substrate_consumption", False) != params.legacy_substrate_consumption
+        or getattr(exporter, "facoa_from_measured_fa", False) != params.facoa_from_measured_fa
+    ):
         exporter = None
     _apply_group_overrides(dataset, _parse_sample_group_overrides(params.sample_group))
 

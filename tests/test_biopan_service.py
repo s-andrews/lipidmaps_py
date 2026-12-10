@@ -1,4 +1,4 @@
-"""Tests for the warm BioPAN service orchestration.
+"""Tests for the warm pathway service orchestration.
 
 These exercise the service-specific logic (request validation, the warm session
 registry, background jobs and status files, Stage C waiting on Stage B) without
@@ -17,7 +17,7 @@ import pytest
 
 from lipidmaps.biopan_cli import RunParams, RunResult
 
-# The service is a standalone BioPAN script that lives with the web tool
+# The service is a standalone script that lives with the web tool
 # (laravel/scripts/biopan/biopan_service.py), not inside the lipidmaps package.
 # Load it by path so these tests can run from the lipidmaps_py venv (which has the
 # lipidmaps deps the script imports). Overridable via BIOPAN_SERVICE_PATH.
