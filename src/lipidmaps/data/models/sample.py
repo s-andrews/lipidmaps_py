@@ -135,6 +135,9 @@ class QuantifiedLipid(LipidmapsBaseModel):
     #Delegating headgroups to LipidStructure class
     #headgroup: Optional[str] = None
     standardized_name: Optional[str] = None # RefMet name if standardized
+    # LIPID MAPS shorthand for plain fatty acids / acyl-CoAs ("FA 18:1" for RefMet
+    # "Oleic acid"), set after RefMet; see data/utils/fatty_acyl_shorthand.py.
+    shorthand_name: Optional[str] = None
     standardized_by: Optional[str] = None # e.g., "RefMet"
     lm_id: Optional[str] = None
     lm_id_found_by: Optional[str] = None  # e.g., "LMSD", "RefMet"
@@ -162,13 +165,21 @@ class QuantifiedLipid(LipidmapsBaseModel):
 
     # Composed structural data (parsed lazily or eagerly)
     _structure: Optional[LipidStructure] = PrivateAttr(default=None)
+    # Names the cached structure was parsed from. RefMet and LMSD fill
+    # standardized_name / abbrev after ingestion, so a structure read early
+    # (PGD2 -> no chains) must be re-parsed once they arrive (abbrev
+    # "FA 20:4;O3"); otherwise the result depends on pipeline order.
+    _structure_source: Optional[tuple] = PrivateAttr(default=None)
     # External annotations (populated from RefMet, LMSD, etc.)
     _annotation: Optional[LipidAnnotation] = PrivateAttr(default=None)
-    
+
     @property
     def structure(self) -> LipidStructure:
-        if self._structure is not None:
+        source = (self.standardized_name, self.abbrev, self.input_name)
+        if self._structure is not None and self._structure_source == source:
             return self._structure
+        self._structure = None
+        self._structure_source = source
         # Use the RefMet name when it parses to acyl chains; otherwise fall back to
         # LMSD's sum-composition abbreviation, then to the user's input name.
         # RefMet gives trivial names for fatty acyls ("Palmitic acid",

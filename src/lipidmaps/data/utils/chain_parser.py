@@ -27,13 +27,21 @@ class AcylChain(BaseModel):
     carbons: int = Field(..., ge=0, description="Number of carbon atoms")
     double_bonds: int = Field(..., ge=0, description="Number of double bonds")
     modifier: Optional[str] = Field(default=None, description="Chain modifier (O-, P-, d, t, etc.)")
+    oxidation: Optional[str] = Field(
+        default=None,
+        description=(
+            "Oxygen suffix of an oxidised species (';O', ';O3'), e.g. the oxylipin "
+            "'FA 20:4;O3' (PGD2) or the sterol 'ST 27:1;O2'. Set only for sum-level, "
+            "non-sphingolipid species; see ChainParser._oxidation_suffix."
+        ),
+    )
     
     @computed_field
     @property
     def notation(self) -> str:
-        """Return standard notation (e.g., '16:0', '18:1')."""
+        """Return standard notation (e.g., '16:0', '18:1', '20:4;O3')."""
         prefix = f"{self.modifier}" if self.modifier else ""
-        return f"{prefix}{self.carbons}:{self.double_bonds}"
+        return f"{prefix}{self.carbons}:{self.double_bonds}{self.oxidation or ''}"
     
     def __str__(self) -> str:
         return self.notation
@@ -43,10 +51,11 @@ class AcylChain(BaseModel):
             return False
         return (self.carbons == other.carbons and 
                 self.double_bonds == other.double_bonds and
-                self.modifier == other.modifier)
+                self.modifier == other.modifier and
+                self.oxidation == other.oxidation)
     
     def __hash__(self) -> int:
-        return hash((self.carbons, self.double_bonds, self.modifier))
+        return hash((self.carbons, self.double_bonds, self.modifier, self.oxidation))
 
 
 class SphingoBackbone(BaseModel):
@@ -86,8 +95,12 @@ class LipidStructure(BaseModel):
     @computed_field
     @property
     def sum_composition(self) -> str:
-        """Return sum composition notation (e.g., '34:1')."""
-        return f"{self.total_carbons}:{self.total_double_bonds}"
+        """Return sum composition notation (e.g., '34:1', or '20:4;O3' for an
+        oxidised sum-level species, so that PGD2 is not read as FA 20:4)."""
+        oxidation = ""
+        if self.level == StructureLevel.SUM and len(self.chains) == 1:
+            oxidation = self.chains[0].oxidation or ""
+        return f"{self.total_carbons}:{self.total_double_bonds}{oxidation}"
     
     @computed_field
     @property 
@@ -182,6 +195,13 @@ class ChainParser:
         
         # Parse the structure
         backbone, chains, level = cls._parse_structure(structure, headgroup)
+
+        # Keep the oxygen suffix of oxidised sum-level species ("FA 20:4;O3",
+        # "ST 27:1;O2"): without it oxylipins read as their parent fatty acid
+        # and hydroxysterols as cholesterol.
+        oxidation = cls._oxidation_suffix(structure, headgroup, backbone, chains, level)
+        if oxidation:
+            chains = [chains[0].model_copy(update={"oxidation": oxidation})]
         
         # Calculate totals
         total_c, total_db = cls._calculate_totals(backbone, chains, structure)
@@ -255,6 +275,42 @@ class ChainParser:
         
         return None
     
+    # ";O", ";O3" right after the leading C:DB of a sum composition.
+    _OXIDATION = re.compile(r"^[OPop]?-?\d+:\d+(;O\d*)")
+
+    @classmethod
+    def _is_sphingolipid(cls, headgroup: str) -> bool:
+        """True for sphingolipid classes, whose ';O2' is the sphingoid base's
+        hydroxyl count, not an oxidation ('SM 34:1;O2', 'Cer 18:1;O2/16:0')."""
+        base = headgroup.strip().removeprefix("O-").removeprefix("P-")
+        if base in cls.SPHINGO_HEADGROUPS:
+            return True
+        lm_ids = lipidmaps_headgroups.get(headgroup.strip()) or lipidmaps_headgroups.get(base) or []
+        if any(str(lm_id).upper().startswith("LMSP") for lm_id in lm_ids):
+            return True
+        return bool(re.search(r"Cer|SM$|SPB|SPH", base))
+
+    @classmethod
+    def _oxidation_suffix(
+        cls,
+        structure: str,
+        headgroup: str,
+        backbone: Optional["SphingoBackbone"],
+        chains: List["AcylChain"],
+        level: "StructureLevel",
+    ) -> Optional[str]:
+        """Oxygen suffix of a single-chain, sum-level, non-sphingolipid species.
+
+        Full-structure species ('PC 16:0_20:4;O') are not covered: their chains
+        are compared one by one by the matchers and still drop the suffix.
+        """
+        if backbone is not None or level != StructureLevel.SUM or len(chains) != 1:
+            return None
+        if cls._is_sphingolipid(headgroup):
+            return None
+        match = cls._OXIDATION.match(structure.strip())
+        return match.group(1) if match else None
+
     @classmethod
     def _determine_linkage(cls, headgroup: str) -> str:
         """Determine linkage type from headgroup."""
@@ -573,6 +629,8 @@ def infer_fa_from_lipids(lipid_names: List[str], include_mono_acyl: bool = True)
     fa_names = []
 
     def _add(chain: AcylChain) -> None:
+        if chain.oxidation:
+            return  # an oxidised chain (LPC 20:4;O) is not a releasable fatty acid
         fa_name = f"FA {chain.notation}"
         if fa_name not in seen:
             seen.add(fa_name)
@@ -648,7 +706,7 @@ def generate_acyl_chains_from_lipids(lipid_names: List[str]) -> List[str]:
             continue
         headgroup = species.headgroup.strip().upper()
         real = [c for c in species.chains if c.carbons or c.double_bonds]
-        if not real:
+        if not real or any(c.oxidation for c in real):
             continue
 
         if headgroup in FA_GENERATION_LYSO_CE_CLASSES:
@@ -718,7 +776,7 @@ def extract_fa_from_reactions(reactions: List["ReactionData"]) -> List[str]:
                 
             # Parse to standardize the name
             species = parser.parse(name)
-            if species and species.headgroup == "FA" and species.chains:
+            if species and species.headgroup == "FA" and species.chains and not species.chains[0].oxidation:
                 standardized = f"FA {species.chains[0].notation}"
                 if standardized not in seen:
                     seen.add(standardized)
@@ -767,7 +825,8 @@ def extract_facoa_from_reactions(reactions: List["ReactionData"]) -> List[str]:
                 
             # Parse to standardize the name
             species = parser.parse(name)
-            if species and species.headgroup in ("CoA", "FACoA", "FaCoA", "FACOA") and species.chains:
+            if (species and species.headgroup in ("CoA", "FACoA", "FaCoA", "FACOA")
+                    and species.chains and not species.chains[0].oxidation):
                 standardized = f"CoA {species.chains[0].notation}"
                 if standardized not in seen:
                     seen.add(standardized)

@@ -98,7 +98,11 @@ class BioPANExporter(LipidmapsBaseModel):
 
     @staticmethod
     def _get_dataset_display_name(lipid: QuantifiedLipid) -> str:
-        standardized_name = (getattr(lipid, "standardized_name", None) or "").strip()
+        # Fatty acids / acyl-CoAs show their shorthand ("FA 18:1"), others the
+        # RefMet name.
+        standardized_name = (
+            getattr(lipid, "shorthand_name", None) or getattr(lipid, "standardized_name", None) or ""
+        ).strip()
         if standardized_name:
             return f" {standardized_name}"
         return ""

@@ -32,8 +32,13 @@ class NamedCompoundMatcher(ReactionMatcher):
         class_reaction: ClassReaction,
         context: MatcherContext,
     ) -> ReactionMatchResult:
-        reactants = context.get_species(class_reaction.reactant_class)
-        products = context.get_species(class_reaction.product_class)
+        # A named class is the compound's display name: find the species parsed
+        # from exactly that name first ("FA 20:4 (Arachidonic acid)" parses to
+        # headgroup FA, so the class lookup alone would miss it).
+        reactants = (context.get_species_by_name(class_reaction.reactant_class)
+                     or context.get_species(class_reaction.reactant_class))
+        products = (context.get_species_by_name(class_reaction.product_class)
+                    or context.get_species(class_reaction.product_class))
 
         result = self._create_result(class_reaction, reactants, products)
 

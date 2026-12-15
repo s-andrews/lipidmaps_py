@@ -678,3 +678,30 @@ def test_named_compound_to_class_cofactor_reaction_links_by_identity():
     # cholesterol <-> CE 20:4 pairs by the arachidonoyl (20:4) chain difference.
     assert matched.get(("Cholesterol", "CE"), 0) >= 1
     assert matched.get(("CE", "Cholesterol"), 0) >= 1
+
+
+def test_named_compound_edge_details_keep_names_and_reactions():
+    """With LMSD abbrevs attached, a named compound's structure comes from its
+    abbrev (Cholesterol -> ST(27:1;O), PGG2 -> FA(20:4;O4)) while its pairs are
+    built from its display name. The species labels must still read as the
+    compound name (not 'PGG2(0:0)'), and the species entry, which shares the
+    class edge's key, must not overwrite the class entry's reaction details."""
+    dataset = make_named_compound_dataset()
+    abbrevs = {"Cholesterol": "ST 27:1;O", "27-Hydroxycholesterol": "ST 27:1;O2",
+               "Arachidonic acid": "FA 20:4", "PGG2": "FA 20:4;O4"}
+    for lipid in dataset.lipids:
+        lipid.abbrev = abbrevs[lipid.input_name]
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    details = exporter.build_edge_details(level="species", dataset=dataset)
+
+    for key, reactant, product in (
+        ("cholesterol,27hydroxycholesterol", "Cholesterol", "27-Hydroxycholesterol"),
+        ("arachidonicacid,pgg2", "Arachidonic acid", "PGG2"),
+    ):
+        entry = details[key]
+        assert entry["selected_re"] == reactant
+        assert entry["selected_pro"] == product
+        assert entry["reactions"], key
+        assert entry["species_pairs"] == [(reactant, product)]
+    assert not any("(0:0)" in str(entry) for entry in details.values())

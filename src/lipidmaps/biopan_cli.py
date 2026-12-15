@@ -8,6 +8,7 @@ from typing import Any, Optional
 
 from .data import BioPANPathwayExporter, DataManager
 from .data.models.sample import LipidDataset
+from .data.utils.fatty_acyl_shorthand import assign_fatty_acyl_shorthand
 from .logging_utils import configure_logging
 
 
@@ -254,6 +255,9 @@ def run_session(
         dataset = _load_cached_dataset(session_dir)
         if dataset is not None:
             logger.info("Loaded cached BioPAN dataset from %s", _get_dataset_cache_path(session_dir))
+            # A cache written before shorthand names existed has none; deriving
+            # them again is cheap and keeps display names the same either way.
+            assign_fatty_acyl_shorthand(dataset.lipids)
 
     if dataset is None:
         dataset = manager.process_csv(csv_path)

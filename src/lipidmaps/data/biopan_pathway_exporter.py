@@ -26,6 +26,7 @@ from .utils.chain_parser import (
     parse_lipid,
 )
 from .utils.fa_reactions import get_fa_reactions
+from .utils.fatty_acyl_shorthand import lipid_identity_key
 from .utils.lipid_categories import category_for, category_sort_key
 from .utils.headgroups import lipidmaps_headgroups, lm_id_to_headgroup
 
@@ -52,7 +53,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     #    chain (LPC 16:0 -> PC 17:0_17:1 no longer matches).
     # 6: no FaCoA measured -> every measured FA seeds its CoA; FA-release pool is
     #    all measured unmodified FA (processed-FA filter only in legacy mode).
-    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 6
+    # 7: oxidised species keep their ';O' suffix (PGD2 is FA(20:4;O3), not
+    #    FA(20:4)); only unmodified FA count as measured FA.
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 7
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -89,6 +92,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     _reaction_table_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = PrivateAttr(default_factory=dict)
     _pathway_table_cache: Dict[Tuple[Any, ...], Dict[str, Any]] = PrivateAttr(default_factory=dict)
     _uniprot_gene_lookup: Dict[str, List[str]] = PrivateAttr(default_factory=dict)
+    # Duplicate-row groups already reported, so the lookup (built once per view)
+    # logs each summed group once.
+    _reported_duplicates: set = PrivateAttr(default_factory=set)
     # gene symbol -> UniProt accession, used by the frontend to link each gene to
     # its UniProt entry page. Populated from the API-provided genes and (on the
     # fallback path) from the live UniProt lookup.
@@ -174,11 +180,21 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             chain_text = "_".join(str(chain) for chain in value.chains)
             return f"{headgroup}({chain_text})"
         if getattr(value, "total_carbons", None) is not None and getattr(value, "total_double_bonds", None) is not None:
-            return f"{headgroup}({value.total_carbons}:{value.total_double_bonds})"
+            # sum_composition keeps an oxidation suffix ("FA(20:4;O3)" for PGD2),
+            # so an oxylipin never shares a label (and lookup entry) with its
+            # parent fatty acid.
+            composition = getattr(value, "sum_composition", None) or (
+                f"{value.total_carbons}:{value.total_double_bonds}"
+            )
+            return f"{headgroup}({composition})"
         return str(value)
 
     @staticmethod
     def _get_lipid_display_name(lipid: QuantifiedLipid) -> str:
+        # Fatty acids / acyl-CoAs show their LIPID MAPS shorthand ("FA 18:1"
+        # rather than RefMet's "Oleic acid"); see fatty_acyl_shorthand.py.
+        if getattr(lipid, "shorthand_name", None):
+            return lipid.shorthand_name
         if getattr(lipid, "standardized_name", None):
             return lipid.standardized_name
         if lipid.input_name:
@@ -191,6 +207,13 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         structure: Any,
         lipid_lookup: Dict[str, QuantifiedLipid],
     ) -> str:
+        # A matched pair's structure was parsed from a display name, so that name
+        # finds its own row. It must come first: names that do not parse to
+        # their own species ("PGD2" -> "PGD2(0:0)", "FA 20:4 (Arachidonic acid)"
+        # -> "FA(0:0)") would otherwise miss or hit another row via the label.
+        own_name = getattr(structure, "input_name", None)
+        if own_name and own_name in lipid_lookup:
+            return self._get_lipid_display_name(lipid_lookup[own_name])
         structure_label = self._structure_label(structure)
         lipid = lipid_lookup.get(structure_label)
         if lipid is not None:
@@ -198,16 +221,90 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         return structure_label
 
     def _build_lipid_lookup(self, dataset: LipidDataset) -> Dict[str, QuantifiedLipid]:
+        """Map display names and structure labels to the measured lipid.
+
+        Rows that record the same compound are summed into one entry (see
+        ``_duplicate_groups``). Rows that only share a structure stay apart: a
+        sum-composition row such as "FA(20:4)" (RefMet "Eicosatetraenoic acid",
+        any 20:4 isomer) is not assumed to duplicate "Arachidonic acid".
+
+        Display names map to their own row. A structure label shared by
+        several rows maps to the sum-composition row (one without a specific
+        LM ID) when there is one, since a label such as FA(20:4) is itself a
+        sum composition; otherwise to the first row. So the ELOVL/FADS network
+        reads FA(20:4) while the named-compound edges still reach "Arachidonic
+        acid" through its LM ID and name.
+        """
+        merged: Dict[int, QuantifiedLipid] = {}
+        for group in self._duplicate_groups(dataset.lipids):
+            combined = self._sum_duplicate_rows(group)
+            for lipid in group:
+                merged[id(lipid)] = combined
+
         lookup: Dict[str, QuantifiedLipid] = {}
+        by_label: Dict[str, List[QuantifiedLipid]] = {}
         for lipid in dataset.lipids:
+            entry = merged.get(id(lipid), lipid)
             display_name = self._get_lipid_display_name(lipid)
             if display_name:
-                lookup.setdefault(display_name, lipid)
-            structure = getattr(lipid, "structure", None)
-            structure_label = self._structure_label(structure)
+                lookup.setdefault(display_name, entry)
+            structure_label = self._structure_label(getattr(lipid, "structure", None))
             if structure_label:
-                lookup.setdefault(structure_label, lipid)
+                entries = by_label.setdefault(structure_label, [])
+                if not any(existing is entry for existing in entries):
+                    entries.append(entry)
+        for label, entries in by_label.items():
+            sum_level = [entry for entry in entries if not (getattr(entry, "lm_id", None) or "").strip()]
+            lookup.setdefault(label, (sum_level or entries)[0])
         return lookup
+
+    @staticmethod
+    def _identity_key(lipid: QuantifiedLipid) -> Optional[Tuple[str, str]]:
+        """What a row records; rows with equal keys are duplicates. Shared with
+        the shorthand naming so both agree on what counts as one compound."""
+        return lipid_identity_key(lipid)
+
+    def _duplicate_groups(self, lipids: Sequence[QuantifiedLipid]) -> List[List[QuantifiedLipid]]:
+        """Groups of two or more rows that record the same compound.
+
+        Duplicates share a specific LM ID (Arachidonic acid entered twice) or,
+        without one, a RefMet name ("PC(34:1)" and "PC 34:1", both RefMet
+        "PC 34:1"). Rows that only share a structure are not duplicates: a
+        sum-composition FA(20:4) may hold any 20:4 isomer, and PGD2 / PGE2 are
+        different compounds with the same sum composition.
+        """
+        by_key: Dict[Tuple[str, str], List[QuantifiedLipid]] = {}
+        for lipid in lipids:
+            key = self._identity_key(lipid)
+            if key is not None:
+                by_key.setdefault(key, []).append(lipid)
+        groups = [rows for rows in by_key.values() if len(rows) > 1]
+
+        for group in groups:
+            names = tuple((lipid.input_name or "").strip() for lipid in group)
+            if names not in self._reported_duplicates:
+                self._reported_duplicates.add(names)
+                logger.info("Summing %d rows recording the same compound: %s", len(group), ", ".join(names))
+        return groups
+
+    @staticmethod
+    def _sum_duplicate_rows(group: Sequence[QuantifiedLipid]) -> QuantifiedLipid:
+        """One lipid carrying the first row's identity and, per sample, the sum
+        of the rows' finite values (missing when no row has one)."""
+        samples: List[str] = []
+        for lipid in group:
+            for sample in lipid.values:
+                if sample not in samples:
+                    samples.append(sample)
+        values: Dict[str, Optional[float]] = {}
+        for sample in samples:
+            present = [
+                float(value)
+                for value in (lipid.values.get(sample) for lipid in group)
+                if value is not None and math.isfinite(float(value))
+            ]
+            values[sample] = sum(present) if present else None
+        return group[0].model_copy(update={"values": values})
 
     @staticmethod
     def _entry_value(entry: Any, key: str) -> Any:
@@ -535,7 +632,11 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                         break
             return found
 
-        measured_fa = _measured(("FA(", "FA "))
+        # Only unmodified FA count as measured: an oxylipin (PGD2, abbrev
+        # "FA 20:4;O3") is neither released from a lipid nor turned into a CoA,
+        # and counting it would switch off the generated pools below, leaving a
+        # dataset whose only "FA" are oxylipins with no FA / CoA pool at all.
+        measured_fa = [name for name in _measured(("FA(", "FA ")) if self._plain_fa_chain(name)]
         measured_facoa = _measured(("CoA ", "FACoA", "FaCoA"))
 
         # Mono-acyl (lyso) self-inference is gated on the dataset having no
@@ -689,7 +790,8 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         position: Dict[str, int] = {}
         sum_position: Dict[str, int] = {}
         for index, lipid in enumerate(dataset.lipids):
-            for name in (lipid.input_name, getattr(lipid, "standardized_name", None)):
+            for name in (lipid.input_name, getattr(lipid, "standardized_name", None),
+                         getattr(lipid, "shorthand_name", None)):
                 key = self._species_key(name)
                 if not key:
                     continue
@@ -2373,6 +2475,12 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
                             self._safe_node_id(product_label),
                         ]
                     )
+                    # A named-compound class edge (Ergosta-tetraenol ->
+                    # Ergosterol) has the same key as its one species pair;
+                    # keep the class entry, which also carries the reactions
+                    # and species_pairs, instead of overwriting it.
+                    if pair_key in details:
+                        continue
                     details[pair_key] = {
                         "non_selected_re": "",
                         "selected_re": reactant_label,

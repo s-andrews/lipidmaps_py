@@ -12,6 +12,7 @@ from .biopan_pathway_exporter import BioPANPathwayExporter
 from .models.sample import SampleMetadata, QuantifiedLipid, LipidDataset, LipidAnnotation, SampleConditions
 from .models.refmet import RefMet
 from .models.lmsd import LMSD, LMSDResult
+from .utils.fatty_acyl_shorthand import assign_fatty_acyl_shorthand
 from .models.reaction import ReactionData
 
 # import new ingestion and validation modules
@@ -226,6 +227,10 @@ class DataManager(LipidmapsBaseModel):
         molecules = LMSD.get_molecules_by_lm_id(lm_ids)  # Fetch details for first 5 LM IDs as a check
         logger.info(f"LMSD molecules fetched: {molecules[:5] if isinstance(molecules, list) else molecules}")
         self.annotate_lipids_with_lmsd_details(dataset=dataset, molecules=molecules)
+        # After RefMet (kept as is in standardized_name) and LMSD (abbrevs): give
+        # fatty acids / acyl-CoAs their LIPID MAPS shorthand ("FA 18:1").
+        shorthand_count = assign_fatty_acyl_shorthand(dataset.lipids)
+        logger.info(f"Assigned fatty acyl shorthand names: {shorthand_count}")
         return dataset
 
     def _resolve_lipid_column(self, fieldnames: List[str]) -> str:

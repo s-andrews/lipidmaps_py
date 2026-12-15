@@ -134,6 +134,10 @@ dataset = process_csv("path/to/your/data.csv", validate_data=True, use_refmet=Tr
 print(dataset.samples[:1]) 
 
 # lipids - the list of QuantifiedLipid type objects with input_name, standardized_name, lm_id, recognized and values object "sample_name": "value"
+# standardized_name is RefMet's name as returned ("Oleic acid"); fatty acids and acyl-CoAs also get
+# shorthand_name in LIPID MAPS shorthand ("FA 18:1", "CoA 18:1"), which BioPAN displays. Oxylipins keep
+# their names, and a specific compound sharing a shorthand with a sum-composition row is shown as
+# "FA 20:4 (Arachidonic acid)".
 print(dataset.lipids[:1]) 
 
 # List first 5 sample names 

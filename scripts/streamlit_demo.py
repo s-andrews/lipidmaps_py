@@ -564,6 +564,7 @@ def main():
                     "index": idx,
                     "input_name": getattr(lipid, "input_name", None),
                     "standardized_name": getattr(lipid, "standardized_name", None),
+                    "shorthand_name": getattr(lipid, "shorthand_name", None),
                     "lm_id": getattr(lipid, "lm_id", None),
                     "generic_lm_id": getattr(lipid, "generic_lm_id", None),
                     "refmet": _lipid_annotation_value(lipid, "refmet_id"),

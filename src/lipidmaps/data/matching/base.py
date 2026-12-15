@@ -35,6 +35,8 @@ class MatcherContext(BaseModel):
     
     # All lipid names for quick lookup
     all_lipid_names: Set[str] = Field(default_factory=set)
+    # Species keyed by the exact name they were parsed from
+    species_by_name: Dict[str, List[LipidStructure]] = Field(default_factory=dict)
     
     model_config = ConfigDict(arbitrary_types_allowed=True)
     
@@ -46,6 +48,12 @@ class MatcherContext(BaseModel):
             if key.upper() == normalized:
                 return self.species_by_class[key]
         return []
+
+    def get_species_by_name(self, name: str) -> List[LipidStructure]:
+        """Species parsed from exactly this name (a named compound's class is
+        its display name, which need not parse to its own class, e.g.
+        "FA 20:4 (Arachidonic acid)" has headgroup FA)."""
+        return self.species_by_name.get(name, [])
     
     def has_fa(self, chain: AcylChain) -> bool:
         """Check if FA with this chain is available."""
@@ -158,11 +166,13 @@ def create_matcher_context(
     
     # Group species by class
     species_by_class: Dict[str, List[LipidStructure]] = {}
+    species_by_name: Dict[str, List[LipidStructure]] = {}
     all_names = set()
     for name in lipid_names:
         all_names.add(name)
         species = parser.parse(name)
         if species:
+            species_by_name.setdefault(name, []).append(species)
             headgroup = species.headgroup
             if headgroup not in species_by_class:
                 species_by_class[headgroup] = []
@@ -200,4 +210,5 @@ def create_matcher_context(
         fa_species=fa_dict,
         facoa_species=facoa_dict,
         all_lipid_names=all_names,
+        species_by_name=species_by_name,
     )
