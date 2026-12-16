@@ -71,7 +71,7 @@ class DataManager(LipidmapsBaseModel):
     fetch_reactions: bool = Field(default=True, description="Whether to fetch reactions by LM ID after processing CSV")
     taxonomy_group: Optional[str] = Field(default="all", description="Taxonomy group filter for reaction fetching (e.g. 'bacteria', 'mammalia', 'all')")
     legacy_substrate_consumption: bool = Field(default=False, description="Reproduce the legacy BioPAN greedy substrate-consumption pairing (drops reactants whose products were claimed by an earlier reactant) so pathway z-scores match the old tool. Default off keeps deterministic many-to-many pairing.")
-    facoa_from_measured_fa: bool = Field(default=False, description="When the dataset has measured FaCoA, extend the acyl-CoA pool with one CoA per measured FA (measured CoA ∪ CoA from measured FA), so acyl-CoA addition mirrors FA release (e.g. DG -> TG vs TG -> DG).")
+    facoa_from_measured_fa: bool = Field(default=True, description="When the dataset has measured FaCoA, extend the acyl-CoA pool with one CoA per measured FA (measured CoA ∪ CoA from measured FA), so acyl-CoA addition mirrors FA release (e.g. DG -> TG vs TG -> DG). On by default; set False to use only the measured CoA.")
     transpose_file: bool = Field(
         default=False,
         description="If True, transpose the input CSV before ingestion (useful when lipids are columns and samples are rows)."

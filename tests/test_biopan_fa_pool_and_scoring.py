@@ -207,10 +207,11 @@ def _measured_fa_and_facoa_dataset() -> LipidDataset:
     return LipidDataset(samples=samples, lipids=lipids)
 
 
-def test_measured_facoa_used_alone_by_default():
-    """With measured FaCoA the CoA pool is exactly the measured CoA."""
+def test_measured_facoa_used_alone_when_disabled():
+    """With facoa_from_measured_fa=False and measured FaCoA, the CoA pool is
+    exactly the measured CoA."""
     dataset = _measured_fa_and_facoa_dataset()
-    exporter = BioPANPathwayExporter(dataset=dataset)
+    exporter = BioPANPathwayExporter(dataset=dataset, facoa_from_measured_fa=False)
 
     _, _, facoa_names = exporter._get_matching_inputs(dataset)
 
@@ -228,9 +229,22 @@ def test_facoa_from_measured_fa_extends_measured_facoa_pool():
     assert facoa_names == ["FaCoA(18:1)", "CoA 16:0", "CoA 18:1"]
 
 
+def test_facoa_from_measured_fa_is_default():
+    """The FA-derived CoA extension is on unless explicitly disabled, in the
+    exporter, DataManager and the BioPAN CLI."""
+    from lipidmaps.biopan_cli import build_parser
+    from lipidmaps.data.data_manager import DataManager
+
+    assert BioPANPathwayExporter().facoa_from_measured_fa is True
+    assert DataManager().facoa_from_measured_fa is True
+    parser = build_parser()
+    assert parser.parse_args(["sess"]).facoa_from_measured_fa is True
+    assert parser.parse_args(["sess", "--no-facoa-from-measured-fa"]).facoa_from_measured_fa is False
+
+
 def test_facoa_from_measured_fa_uses_separate_match_set_cache(tmp_path):
     output_dir = tmp_path / "biopan"
-    default = BioPANPathwayExporter()._match_set_cache_path(output_dir).name
+    default = BioPANPathwayExporter(facoa_from_measured_fa=False)._match_set_cache_path(output_dir).name
     extended = BioPANPathwayExporter(facoa_from_measured_fa=True)._match_set_cache_path(output_dir).name
     both = BioPANPathwayExporter(
         facoa_from_measured_fa=True, legacy_substrate_consumption=True

@@ -78,13 +78,14 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     # dropped.
     # Off by default: no reaction is consumed and every connected pair is kept.
     legacy_substrate_consumption: bool = Field(default=False)
-    # When True and the dataset has measured FaCoA, the acyl-CoA pool is the
-    # measured CoA *plus* one CoA per measured (unmodified) FA, so every FA a
-    # lipase can release can also be added back by an acyltransferase (DG <-> TG,
-    # LPC <-> PC become symmetric). Chain-parsed / reaction-derived CoA are not
-    # added. With no measured FaCoA the pool already includes the FA-derived CoA,
-    # so the flag changes nothing there.
-    facoa_from_measured_fa: bool = Field(default=False)
+    # When True (the default) and the dataset has measured FaCoA, the acyl-CoA
+    # pool is the measured CoA *plus* one CoA per measured (unmodified) FA, so
+    # every FA a lipase can release can also be added back by an acyltransferase
+    # (DG <-> TG, LPC <-> PC become symmetric). Chain-parsed / reaction-derived
+    # CoA are not added. With no measured FaCoA the pool already includes the
+    # FA-derived CoA, so the flag changes nothing there. Set False to use the
+    # measured CoA alone (strict legacy behaviour).
+    facoa_from_measured_fa: bool = Field(default=True)
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

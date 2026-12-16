@@ -83,7 +83,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-fetch-reactions", dest="fetch_reactions", action="store_false", help="Disable reaction fetching")
     parser.add_argument("--paired", action="store_true", help="Mark pathway calculation as paired")
     parser.add_argument("--legacy-substrate-consumption", action="store_true", help="Reproduce legacy BioPAN greedy substrate-consumption pairing (matches old-tool z-scores)")
-    parser.add_argument("--facoa-from-measured-fa", action="store_true", help="With measured FaCoA, also add one CoA per measured FA to the acyl-CoA pool (makes acyl-CoA addition mirror FA release, e.g. DG <-> TG)")
+    parser.add_argument("--facoa-from-measured-fa", action="store_true", default=True, help="With measured FaCoA, also add one CoA per measured FA to the acyl-CoA pool (makes acyl-CoA addition mirror FA release, e.g. DG <-> TG). Default: on")
+    parser.add_argument("--no-facoa-from-measured-fa", dest="facoa_from_measured_fa", action="store_false", help="With measured FaCoA, use only the measured CoA species as the acyl-CoA pool (legacy behaviour)")
     parser.add_argument("--threshold", type=float, default=0.05, help="Threshold used for highlighted and ranked BioPAN outputs")
     parser.add_argument("--disease-group", help="Condition of interest for reaction asset export")
     parser.add_argument("--control-group", help="Control condition for reaction asset export")
@@ -164,7 +165,7 @@ class RunParams:
     fetch_reactions: bool = True
     paired: bool = False
     legacy_substrate_consumption: bool = False
-    facoa_from_measured_fa: bool = False
+    facoa_from_measured_fa: bool = True
     threshold: float = 0.05
     disease_group: Optional[str] = None
     control_group: Optional[str] = None
@@ -277,7 +278,7 @@ def run_session(
     # (other-mode) pairs and z-scores.
     if exporter is not None and (
         getattr(exporter, "legacy_substrate_consumption", False) != params.legacy_substrate_consumption
-        or getattr(exporter, "facoa_from_measured_fa", False) != params.facoa_from_measured_fa
+        or getattr(exporter, "facoa_from_measured_fa", True) != params.facoa_from_measured_fa
     ):
         exporter = None
     _apply_group_overrides(dataset, _parse_sample_group_overrides(params.sample_group))
