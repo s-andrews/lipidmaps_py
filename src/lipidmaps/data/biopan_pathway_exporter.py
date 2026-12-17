@@ -5,7 +5,7 @@ import math
 import re
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, ClassVar, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 from pydantic import ConfigDict, Field, PrivateAttr
@@ -55,7 +55,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
     #    all measured unmodified FA (processed-FA filter only in legacy mode).
     # 7: oxidised species keep their ';O' suffix (PGD2 is FA(20:4;O3), not
     #    FA(20:4)); only unmodified FA count as measured FA.
-    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 7
+    # 8: specific FA / acyl-CoA with a generic LM ID are named-compound
+    #    endpoints again (Arachidonic acid -> PGG2 / 12S-HETE).
+    MATCH_SET_PAIRING_VERSION: ClassVar[int] = 8
 
     # Sphingolipid backbone classes whose base + N-acyl chain pass through
     # multi-substrate reactions (e.g. SM synthase) unchanged, so a same-structure
@@ -497,6 +499,43 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             return CompoundRequirement.FA, False
         return CompoundRequirement.NONE, False
 
+    FATTY_ACYL_HEADGROUPS: ClassVar[Set[str]] = {"FA", "acyl CoA"}
+
+    @classmethod
+    def _is_fatty_acyl_lipid(cls, lipid: QuantifiedLipid) -> bool:
+        """A measured plain fatty acid or acyl-CoA (by parsed headgroup, or by
+        an LMSD fatty-acid generic ID LMFA01...)."""
+        if (getattr(lipid, "generic_lm_id", None) or "").upper().startswith("LMFA01"):
+            return True
+        try:
+            structure = lipid.structure
+        except Exception:
+            return False
+        return getattr(structure, "headgroup", None) in cls.FATTY_ACYL_HEADGROUPS
+
+    def _named_pass_would_hide_class_edge(
+        self,
+        reaction: ReactionData,
+        named_reactant: Any,
+        named_product: Any,
+        fatty_acyl_lm_ids: Set[str],
+    ) -> bool:
+        """Whether a named edge through a fatty acyl would replace a class edge.
+
+        Fatty acyls admitted despite a generic ID can also be the released FA /
+        added acyl-CoA of a class reaction (PC -> LPC + FA 16:0). If the
+        reaction has any other lipid component, the class path owns it.
+        """
+        named = {named_reactant.compound_lm_id, named_product.compound_lm_id}
+        if not named & fatty_acyl_lm_ids:
+            return False
+        for component in list(reaction.reactants) + list(reaction.products):
+            if getattr(component, "compound_lm_id", None) in named:
+                continue
+            if self._component_headgroup(component) not in {None} | self.FATTY_ACYL_HEADGROUPS:
+                return True
+        return False
+
     def _extract_class_reactions(self, dataset: LipidDataset) -> Tuple[List[ClassReaction], Dict[str, List[ReactionData]]]:
         if self.class_reactions:
             empty_lookup = {reaction.reaction_key.lower(): [] for reaction in self.class_reactions}
@@ -537,11 +576,22 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
         # identity (lm_id), not by the generic headgroup ("ST"/"FA") that would
         # collapse distinct sterols into a single self-loop -- or, for FA-class
         # oxylipins, be dropped entirely by the FA/acyl-CoA cofactor filter below.
+        #
+        # A specific fatty acid / acyl-CoA is the exception to "no generic form":
+        # LMSD gives Arachidonic acid (LMFA01030001) the class-level generic
+        # LMFA01010000, yet FA / acyl-CoA components are dropped from the class
+        # path below as cofactors, so without this its oxylipin reactions
+        # (Arachidonic acid -> PGG2, -> 12S-HETE) would reach neither path.
         measured_by_lm_id: Dict[str, str] = {}
+        fatty_acyl_lm_ids: Set[str] = set()
         for lipid in getattr(dataset, "lipids", []) or []:
             lm_id = getattr(lipid, "lm_id", None)
-            if not lm_id or getattr(lipid, "generic_lm_id", None):
+            if not lm_id:
                 continue
+            if getattr(lipid, "generic_lm_id", None):
+                if not self._is_fatty_acyl_lipid(lipid):
+                    continue
+                fatty_acyl_lm_ids.add(lm_id)
             display_name = self._get_lipid_display_name(lipid)
             if display_name:
                 measured_by_lm_id.setdefault(lm_id, display_name)
@@ -557,7 +607,9 @@ class BioPANPathwayExporter(LipidmapsBaseModel):
             named_products = [c for c in reaction.products
                               if getattr(c, "compound_lm_id", None) in measured_by_lm_id]
             if (len(named_reactants) == 1 and len(named_products) == 1
-                    and named_reactants[0].compound_lm_id != named_products[0].compound_lm_id):
+                    and named_reactants[0].compound_lm_id != named_products[0].compound_lm_id
+                    and not self._named_pass_would_hide_class_edge(
+                        reaction, named_reactants[0], named_products[0], fatty_acyl_lm_ids)):
                 r_lm = named_reactants[0].compound_lm_id
                 p_lm = named_products[0].compound_lm_id
                 register(

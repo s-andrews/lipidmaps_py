@@ -705,3 +705,59 @@ def test_named_compound_edge_details_keep_names_and_reactions():
         assert entry["reactions"], key
         assert entry["species_pairs"] == [(reactant, product)]
     assert not any("(0:0)" in str(entry) for entry in details.values())
+
+
+def test_named_fatty_acid_with_generic_lm_id_still_pairs():
+    """LMSD gives specific fatty acids a class-level generic ID (Arachidonic
+    acid LMFA01030001 -> LMFA01010000). FA components never reach the class
+    path, so the fatty acid must still be a named-compound endpoint or its
+    oxylipin reactions (Arachidonic acid -> PGG2) are lost."""
+    dataset = make_named_compound_dataset()
+    for lipid in dataset.lipids:
+        if lipid.input_name == "Arachidonic acid":
+            lipid.generic_lm_id = "LMFA01010000"
+            lipid.abbrev = "FA 20:4"
+    exporter = BioPANPathwayExporter(dataset=dataset)
+
+    class_reactions, _ = exporter._extract_class_reactions(dataset)
+    by_key = {(cr.reactant_class, cr.product_class): cr for cr in class_reactions}
+    assert ("Arachidonic acid", "PGG2") in by_key
+    assert by_key[("Arachidonic acid", "PGG2")].named_compound is True
+    assert by_key[("Arachidonic acid", "PGG2")].reactant_lm_id == "LMFA01030001"
+
+    result_set, _ = exporter.build_reaction_match_set(dataset)
+    matched = {
+        (res.class_reaction.reactant_class, res.class_reaction.product_class): res.pairs_matched
+        for res in result_set.results.values()
+    }
+    assert matched.get(("Arachidonic acid", "PGG2")) == 1
+
+
+def test_named_fatty_acid_does_not_replace_release_class_edge():
+    """A measured fatty acid released from a class reaction (PC -> LPC + FA)
+    must not turn the reaction into a named PC -> FA edge."""
+    samples = [SampleMetadata(sample_name=f"s{i}", group="g") for i in range(3)]
+    values = {"s0": 1.0, "s1": 2.0, "s2": 3.0}
+    dataset = LipidDataset(samples=samples, lipids=[
+        QuantifiedLipid(input_name="PC 16:0_18:1", lm_id="LMGP01010005", values=dict(values)),
+        QuantifiedLipid(input_name="LPC 18:1", values=dict(values)),
+        QuantifiedLipid(input_name="Palmitic acid", lm_id="LMFA01010001",
+                        generic_lm_id="LMFA01010000", abbrev="FA 16:0", values=dict(values)),
+    ])
+    dataset.reactions = [
+        ReactionData(
+            reactants=[CompoundComponent(compound_name="PC 16:0/18:1", compound_lm_id="LMGP01010005",
+                                         compound_headgroup="PC")],
+            products=[
+                CompoundComponent(compound_name="LPC", compound_lm_id="LMGP01050000", compound_headgroup="LPC"),
+                CompoundComponent(compound_name="Palmitic acid", compound_lm_id="LMFA01010001",
+                                  compound_headgroup="FA"),
+            ],
+        ),
+    ]
+    exporter = BioPANPathwayExporter(dataset=dataset)
+    class_reactions, _ = exporter._extract_class_reactions(dataset)
+
+    keys = {(cr.reactant_class, cr.product_class) for cr in class_reactions}
+    assert not any(cr.named_compound for cr in class_reactions)
+    assert any(product == "LPC" for _, product in keys)
